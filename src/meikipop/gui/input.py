@@ -7,6 +7,7 @@ import time
 from pynput import mouse
 
 from meikipop.config.config import config, IS_LINUX, IS_MACOS
+from meikipop.utils.foreground_app import is_target_program_focused
 
 if IS_LINUX:
     from Xlib import display as xlib_display
@@ -180,9 +181,15 @@ class InputLoop(threading.Thread):
                 if config.auto_scan_mode and config.auto_scan_on_mouse_move and current_mouse_pos != last_mouse_pos:
                     self.shared_state.screenshot_trigger_event.set()
 
-                # trigger hit_scans + lookups
+                # trigger hit_scans + lookups only while the configured target app has focus
                 if current_mouse_pos != last_mouse_pos:
-                    self.shared_state.hit_scan_queue.trigger()
+                    focus_allowed = (not config.focus_scan_only or
+                                     is_target_program_focused(config.focus_scan_process))
+                    if focus_allowed:
+                        self.shared_state.hit_scan_queue.trigger()
+                    else:
+                        # Clear any stale lookup/popup from the previously focused application.
+                        self.shared_state.lookup_queue.put(None)
 
                 if hotkey_was_pressed and not hotkey_is_pressed:
                     logger.info(f"Input: Hotkey '{config.hotkey}' released.")
@@ -197,6 +204,8 @@ class InputLoop(threading.Thread):
         logger.debug("Input thread stopped.")
 
     def is_virtual_hotkey_down(self):
+        if config.focus_scan_only and not is_target_program_focused(config.focus_scan_process):
+            return False
         return self.keyboard_controller.is_hotkey_pressed() or (
                 config.auto_scan_mode and config.auto_scan_mode_lookups_without_hotkey)
 

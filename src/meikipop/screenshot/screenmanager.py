@@ -7,6 +7,7 @@ from PIL import Image
 
 from meikipop.config.config import config, IS_WAYLAND
 from meikipop.gui.region_selector import RegionSelector
+from meikipop.utils.foreground_app import is_target_program_focused
 
 if IS_WAYLAND:
     from . import wayland_mss_shim
@@ -50,6 +51,15 @@ class ScreenManager(threading.Thread):
                 self.shared_state.screenshot_trigger_event.clear()
                 if not self.shared_state.running: break
                 logger.debug("Screenshot: Triggered!")
+
+                # Optional Windows foreground-app filter. Check this before taking any screenshot
+                # so OCR and screen capture stay idle while another application has focus.
+                if config.focus_scan_only and not is_target_program_focused(config.focus_scan_process):
+                    logger.debug("Foreground app is not '%s'; skipping screenshot.", config.focus_scan_process)
+                    if config.auto_scan_mode:
+                        time.sleep(0.25)
+                        self.shared_state.screenshot_trigger_event.set()
+                    continue
 
                 # prevent multiple ocr runs during auto_scan_interval_seconds
                 seconds_since_last_ocr = time.perf_counter() - self.last_ocr_put_time

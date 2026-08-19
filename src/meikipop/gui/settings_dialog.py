@@ -11,6 +11,7 @@ from meikipop.config.config import config, APP_NAME, IS_WINDOWS
 from meikipop.gui.input import InputLoop
 from meikipop.gui.popup import Popup
 from meikipop.ocr.ocr import OcrProcessor
+from meikipop.utils.foreground_app import list_visible_applications
 
 THEMES = {
     "Nazeka": {
@@ -145,7 +146,38 @@ class SettingsDialog(QDialog):
         auto_group.setLayout(auto_layout)
         self.tab_general_layout.addWidget(auto_group)
 
-        # --- Group 3: Popup Behavior ---
+        # --- Group 3: Foreground Application Filter ---
+        focus_group = QGroupBox("Foreground Application Filter")
+        focus_layout = QFormLayout()
+        self.form_layouts.append(focus_layout)
+
+        self.focus_scan_check = QCheckBox()
+        self.focus_scan_check.setChecked(config.focus_scan_only)
+        self.focus_scan_check.setToolTip(
+            "Only capture the screen and run OCR while the selected application has keyboard focus.")
+        self.focus_scan_check.toggled.connect(self._update_focus_filter_state)
+        focus_layout.addRow("Scan Only When Focused:", self.focus_scan_check)
+
+        self.focus_process_container = QWidget()
+        focus_process_layout = QHBoxLayout(self.focus_process_container)
+        focus_process_layout.setContentsMargins(0, 0, 0, 0)
+        self.focus_process_combo = QComboBox()
+        self.focus_process_combo.setEditable(True)
+        self.focus_process_combo.setToolTip(
+            "Choose a running application, or type an executable name such as game.exe.")
+        self._set_expanding(self.focus_process_combo)
+        self.focus_refresh_button = QPushButton("Refresh")
+        self.focus_refresh_button.clicked.connect(self._refresh_running_apps)
+        focus_process_layout.addWidget(self.focus_process_combo, 1)
+        focus_process_layout.addWidget(self.focus_refresh_button)
+        focus_layout.addRow("Target Program:", self.focus_process_container)
+
+        self._refresh_running_apps()
+
+        focus_group.setLayout(focus_layout)
+        self.tab_general_layout.addWidget(focus_group)
+
+        # --- Group 4: Popup Behavior ---
         behavior_group = QGroupBox("Popup Behavior")
         behavior_layout = QFormLayout()
         self.form_layouts.append(behavior_layout)
@@ -332,6 +364,7 @@ class SettingsDialog(QDialog):
         # Initialize UI States
         self._update_color_buttons()
         self._update_auto_scan_state(self.auto_scan_check.isChecked())
+        self._update_focus_filter_state(self.focus_scan_check.isChecked())
         self._update_glens_state(self.ocr_provider_combo.currentText())
         self._update_kanji_options_state(self.show_kanji_check.isChecked())
 
@@ -373,6 +406,47 @@ class SettingsDialog(QDialog):
         self.auto_scan_interval_spin_label.setEnabled(is_checked)
         self.auto_scan_no_hotkey_check_label.setEnabled(is_checked)
         self.auto_scan_mouse_move_check_label.setEnabled(is_checked)
+
+    def _update_focus_filter_state(self, is_checked):
+        """Enable target-app controls only when foreground filtering is enabled."""
+        self.focus_process_combo.setEnabled(is_checked)
+        self.focus_refresh_button.setEnabled(is_checked)
+
+    def _refresh_running_apps(self):
+        """Refresh focusable applications while preserving the configured/typed target."""
+        current_target = getattr(config, "focus_scan_process", "")
+        if hasattr(self, "focus_process_combo") and self.focus_process_combo.currentText().strip():
+            data = self.focus_process_combo.currentData()
+            current_target = data if data else self.focus_process_combo.currentText().split(" — ", 1)[0].strip()
+
+        self.focus_process_combo.blockSignals(True)
+        self.focus_process_combo.clear()
+
+        target_index = -1
+        for process_name, window_title in list_visible_applications():
+            label = f"{process_name} — {window_title}"
+            self.focus_process_combo.addItem(label, process_name)
+            if current_target and process_name.casefold() == current_target.casefold():
+                target_index = self.focus_process_combo.count() - 1
+
+        if target_index >= 0:
+            self.focus_process_combo.setCurrentIndex(target_index)
+        elif current_target:
+            # Keep a configured app available even if it is not currently running.
+            self.focus_process_combo.addItem(current_target, current_target)
+            self.focus_process_combo.setCurrentIndex(self.focus_process_combo.count() - 1)
+        else:
+            self.focus_process_combo.setCurrentIndex(-1)
+            self.focus_process_combo.setEditText("")
+
+        self.focus_process_combo.blockSignals(False)
+
+    def _selected_focus_process(self):
+        text = self.focus_process_combo.currentText().strip()
+        data = self.focus_process_combo.currentData()
+        if data and (text == data or text.startswith(f"{data} — ")):
+            return data.strip()
+        return text.split(" — ", 1)[0].strip()
 
     def _update_glens_state(self, current_provider):
         """Grays out Google Lens options if another provider is selected."""
@@ -427,6 +501,8 @@ class SettingsDialog(QDialog):
         config.auto_scan_interval_seconds = self.auto_scan_interval_spin.value()
         config.auto_scan_mode_lookups_without_hotkey = self.auto_scan_no_hotkey_check.isChecked()
         config.auto_scan_on_mouse_move = self.auto_scan_mouse_move_check.isChecked()
+        config.focus_scan_only = self.focus_scan_check.isChecked()
+        config.focus_scan_process = self._selected_focus_process()
 
         if IS_WINDOWS:
             config.magpie_compatibility = self.magpie_check.isChecked()

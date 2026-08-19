@@ -38,6 +38,8 @@ class Config:
             'auto_scan_mode_lookups_without_hotkey': True,
             'auto_scan_interval_seconds': 0.5,
             'auto_scan_on_mouse_move': True,
+            'focus_scan_only': False,
+            'focus_scan_process': '',
             'magpie_compatibility': True
         },
         'Theme': {

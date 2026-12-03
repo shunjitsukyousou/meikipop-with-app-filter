@@ -32,6 +32,7 @@ class Config:
             'hotkey': 'shift',
             'scan_region': 'region',
             'max_lookup_length': 25,
+            'copy_lookup_to_clipboard': True,
             'glens_low_bandwidth': False,
             'ocr_provider': 'meikiocr (local)',
             'auto_scan_mode': True,

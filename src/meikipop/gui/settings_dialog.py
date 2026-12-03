@@ -99,6 +99,11 @@ class SettingsDialog(QDialog):
         self.max_lookup_spin.setValue(config.max_lookup_length)
         core_layout.addRow("Max Lookup Length:", self.max_lookup_spin)
 
+        self.copy_clipboard_check = QCheckBox()
+        self.copy_clipboard_check.setChecked(config.copy_lookup_to_clipboard)
+        self.copy_clipboard_check.setToolTip("Copy the text being looked up to the clipboard whenever the popup appears.")
+        core_layout.addRow("Copy Lookup to Clipboard:", self.copy_clipboard_check)
+
         if IS_WINDOWS:
             self.magpie_check = QCheckBox()
             self.magpie_check.setChecked(config.magpie_compatibility)
@@ -497,6 +502,7 @@ class SettingsDialog(QDialog):
         config.hotkey = self.hotkey_combo.currentText()
         config.glens_low_bandwidth = self.glens_compression_check.isChecked()
         config.max_lookup_length = self.max_lookup_spin.value()
+        config.copy_lookup_to_clipboard = self.copy_clipboard_check.isChecked()
         config.auto_scan_mode = self.auto_scan_check.isChecked()
         config.auto_scan_interval_seconds = self.auto_scan_interval_spin.value()
         config.auto_scan_mode_lookups_without_hotkey = self.auto_scan_no_hotkey_check.isChecked()

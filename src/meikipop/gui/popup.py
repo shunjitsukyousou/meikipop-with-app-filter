@@ -26,7 +26,9 @@ class Popup(QWidget):
     def __init__(self, shared_state, input_loop):
         super().__init__()
         self._latest_data = None
+        self._latest_text = ""
         self._last_latest_data = None
+        self._last_copied_text = None
         self._data_lock = threading.Lock()
         self._previous_active_window_on_mac = None
 
@@ -149,13 +151,31 @@ class Popup(QWidget):
 
         return best_fit if best_fit > 0 else 50
 
-    def set_latest_data(self, data):
+    def set_latest_data(self, data, text: str = ""):
         with self._data_lock:
             self._latest_data = data
+            self._latest_text = text
 
     def get_latest_data(self):
         with self._data_lock:
             return self._latest_data
+
+    def get_latest_text(self):
+        with self._data_lock:
+            return self._latest_text
+
+    def _copy_lookup_text_to_clipboard(self):
+        """Copy the current lookup text to the clipboard once per distinct lookup."""
+        if not config.copy_lookup_to_clipboard:
+            return
+        text = self.get_latest_text()
+        if not text or text == self._last_copied_text:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+            self._last_copied_text = text
+            logger.debug(f"Copied lookup text to clipboard: {text}")
 
     def process_latest_data_loop(self):
         if not self.is_calibrated:
@@ -171,6 +191,7 @@ class Popup(QWidget):
 
         if self._latest_data and self.input_loop.is_virtual_hotkey_down() and config.is_enabled:
             self.show_popup()
+            self._copy_lookup_text_to_clipboard()
         else:
             self.hide_popup()
 

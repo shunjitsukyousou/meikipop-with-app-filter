@@ -24,11 +24,19 @@ if IS_WAYLAND:
 CONFIG_PATH = paths.config_path
 DICT_PATH = paths.dictionary_path
 
+# Supported lookup languages: config value -> display name
+LANGUAGES = {
+    'japanese': 'Japanese',
+    'chinese': 'Simplified Chinese',
+}
+DEFAULT_LANGUAGE = 'japanese'
+
 class Config:
     _instance = None
 
     _SCHEMA = {
         'Settings': {
+            'language': DEFAULT_LANGUAGE,
             'hotkey': 'shift',
             'scan_region': 'region',
             'max_lookup_length': 25,
@@ -46,6 +54,7 @@ class Config:
         'Theme': {
             'theme_name': 'Nazeka',
             'font_family': '',
+            'font_family_chinese': '',
             'font_size_definitions': 14,
             'font_size_header': 18,
             'compact_mode': True,
@@ -91,11 +100,22 @@ class Config:
                     val = default
                 setattr(self, key, val)
 
+        if self.language not in LANGUAGES:
+            logger.warning(f"Unknown language '{self.language}' in config, falling back to '{DEFAULT_LANGUAGE}'.")
+            self.language = DEFAULT_LANGUAGE
+
         self.is_enabled = True
         if found:
             logger.info(f"Configuration loaded from '{CONFIG_PATH}'.")
         else:
             logger.info(f"No configuration found at '{CONFIG_PATH}'. A new one will be created with default values.")
+
+    @property
+    def active_font_family(self) -> str:
+        """Popup font for the currently selected language."""
+        if self.language == 'chinese':
+            return self.font_family_chinese
+        return self.font_family
 
     def save(self):
         parser = configparser.ConfigParser()

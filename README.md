@@ -147,15 +147,23 @@ in case you want to update your dictionary you can simply run:
 meikipop build-dict
 ```
 
-if you want to import a yomitan dictionary that is possible as well. you can import multiple yomitan dictionaries at once, but be aware that this will overwrite your default dictionary:
+## languages & dictionaries
+
+meikipop can look up **japanese** or **simplified chinese**. switch between them under *settings → language & dictionaries* or from the tray icon's *language* menu. japanese uses the bundled jmdict+kanjidic dictionary; chinese needs a yomitan dictionary you import yourself (e.g. a cc-cedict yomitan zip). for chinese, google lens ocr is recommended, since meikiocr is trained on japanese.
+
+the *language & dictionaries* tab lets you import yomitan `.zip` files, enable/disable, reorder and remove them. each import is stored as its own dictionary and **never overwrites the default dictionary**. if an older version of meikipop did overwrite it, use *re-download default*.
+
+imports also work from the command line (they are added to the same library):
 
 ```bash
 # try to keep as much of the dictionary's original formatting
 meikipop import-yomitan-dict-html my_yomitan_dict.zip
 # or create a compact, text only dictionary
 meikipop import-yomitan-dict-text my_yomitan_dict.zip
-# or import multiple dictionaries at once
-meikipop import-yomitan-dict-text dict1.zip dict2.zip
+# language is auto-detected; override it if needed
+meikipop import-yomitan-dict-html cedict.zip --language chinese
+# write a standalone pickle instead of adding to the library
+meikipop import-yomitan-dict-text dict1.zip dict2.zip -o merged.pkl
 ```
 
 ## license

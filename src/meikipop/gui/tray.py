@@ -1,16 +1,20 @@
 # meikipop/gui/tray.py
 import os
 
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QIcon, QAction, QActionGroup
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QApplication
 
-from meikipop.config.config import APP_NAME, config, IS_WINDOWS
+from meikipop.config.config import APP_NAME, config, IS_WINDOWS, LANGUAGES
 from meikipop.gui.settings_dialog import SettingsDialog
 from meikipop.ocr.ocr import OcrProcessor
 from meikipop.utils.paths import paths
 
 
 class TrayIcon(QSystemTrayIcon):
+    # emitted from the dictionary reload thread: (success, loaded dictionary titles)
+    dictionaries_reloaded = pyqtSignal(bool, list)
+
     def __init__(self, screen_manager, ocr_processor: OcrProcessor, popup_window, input_loop, lookup, parent=None):
         # Resolve icon paths using
         icon_path = paths.get_resource_path('icon.ico')
@@ -39,6 +43,19 @@ class TrayIcon(QSystemTrayIcon):
 
         # Settings Action
         self.menu.addAction("Settings").triggered.connect(self.show_settings)
+
+        # Language Selection
+        language_menu = self.menu.addMenu("Language")
+        self.language_action_group = QActionGroup(self)
+        self.language_action_group.setExclusive(True)
+        self.language_action_group.triggered.connect(self._on_language_selected)
+        for key, name in LANGUAGES.items():
+            action = language_menu.addAction(name)
+            action.setCheckable(True)
+            action.setData(key)
+            action.setChecked(key == config.language)
+            self.language_action_group.addAction(action)
+        self.dictionaries_reloaded.connect(self._on_dictionaries_reloaded)
 
         self.menu.addSeparator()
 
@@ -106,7 +123,7 @@ class TrayIcon(QSystemTrayIcon):
         self.menu.addAction("Quit").triggered.connect(QApplication.instance().quit)
 
         self.setContextMenu(self.menu)
-        self.setToolTip(APP_NAME)
+        self.setToolTip(f"{APP_NAME} — {LANGUAGES[config.language]}")
 
         self.prevent_ghost_icon_on_win()
 
@@ -170,8 +187,41 @@ class TrayIcon(QSystemTrayIcon):
         if provider_name != config.ocr_provider:
             self.ocr_processor.switch_provider(provider_name)
 
+    def _on_language_selected(self, action: QAction):
+        language = action.data()
+        if language == config.language:
+            return
+        config.language = language
+        config.save()
+        self.popup_window.reapply_settings()  # popup font is per language
+        self.reload_dictionaries()
+
+    def reload_dictionaries(self):
+        """Reload the dictionaries for config.language in the background."""
+        self.setToolTip(f"{APP_NAME} — loading {LANGUAGES[config.language]} dictionaries…")
+        self.lookup.reload(on_done=lambda ok, loaded: self.dictionaries_reloaded.emit(ok, loaded))
+
+    def _on_dictionaries_reloaded(self, ok: bool, loaded: list):
+        language_name = LANGUAGES.get(self.lookup.language, self.lookup.language)
+        self.setToolTip(f"{APP_NAME} — {language_name}")
+        if not ok:
+            self.showMessage(APP_NAME, "Failed to load dictionaries. See the log for details.",
+                             QSystemTrayIcon.MessageIcon.Warning)
+        elif not loaded:
+            self.showMessage(APP_NAME, f"{language_name}: no dictionaries enabled.\n"
+                                       f"Import one in Settings → Language & Dictionaries.",
+                             QSystemTrayIcon.MessageIcon.Warning)
+        else:
+            self.showMessage(APP_NAME, f"{language_name}: {', '.join(loaded)}",
+                             QSystemTrayIcon.MessageIcon.Information, 3000)
+
     def reapply_settings(self):
         """Updates the tray menu's checkmarks to reflect the current config."""
+        for action in self.language_action_group.actions():
+            if action.data() == config.language:
+                action.setChecked(True)
+                break
+
         # Update OCR Provider selection
         for action in self.ocr_action_group.actions():
             if action.text() == config.ocr_provider:

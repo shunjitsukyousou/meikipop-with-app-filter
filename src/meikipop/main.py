@@ -102,23 +102,33 @@ def main():
 
     subparsers.add_parser("build-dict", help="Build the dictionary from source files")
 
-    import_html_parser = subparsers.add_parser("import-yomitan-dict-html", help="Import Yomitan dictionary (HTML format)")
-    import_html_parser.add_argument("dictionary_files", nargs='+', help="Path(s) to the dictionary zip file(s)")
-
-    import_text_parser = subparsers.add_parser("import-yomitan-dict-text", help="Import Yomitan dictionary (text format)")
-    import_text_parser.add_argument("dictionary_files", nargs='+', help="Path(s) to the dictionary zip file(s)")
+    import_html_parser = subparsers.add_parser("import-yomitan-dict-html", help="Import Yomitan dictionary (HTML format) into the dictionary library")
+    import_text_parser = subparsers.add_parser("import-yomitan-dict-text", help="Import Yomitan dictionary (text format) into the dictionary library")
+    for p in (import_html_parser, import_text_parser):
+        p.add_argument("dictionary_files", nargs='+', help="Path(s) to the dictionary zip file(s)")
+        p.add_argument("-l", "--language", choices=["auto", "japanese", "chinese"], default="auto",
+                       help="Dictionary language (default: auto-detect)")
+        p.add_argument("-o", "--output", default=None,
+                       help="Write a standalone merged pickle instead of adding to the library")
+    import_html_parser.add_argument("--no-ruby", dest="ruby", action="store_false", default=True,
+                                    help="Strip furigana (ruby) annotations from definitions")
 
     args = parser.parse_args()
 
     if args.command == "build-dict":
         from meikipop.scripts.build_dictionary import main as build_main
         build_main()
-    elif args.command == "import-yomitan-dict-html":
-        from meikipop.scripts.import_yomitan_dict_html import main as import_html_main
-        import_html_main([*args.dictionary_files])
-    elif args.command == "import-yomitan-dict-text":
-        from meikipop.scripts.import_yomitan_dict_text import main as import_text_main
-        import_text_main([*args.dictionary_files])
+    elif args.command in ("import-yomitan-dict-html", "import-yomitan-dict-text"):
+        argv = [*args.dictionary_files, "--language", args.language]
+        if args.output:
+            argv += ["--output", args.output]
+        if args.command == "import-yomitan-dict-html":
+            from meikipop.scripts.import_yomitan_dict_html import main as import_main
+            if not args.ruby:
+                argv.append("--no-ruby")
+        else:
+            from meikipop.scripts.import_yomitan_dict_text import main as import_main
+        import_main(argv)
     else:
         run_gui()
 

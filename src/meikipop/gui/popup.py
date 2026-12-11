@@ -77,7 +77,7 @@ class Popup(QWidget):
         bg_color = QColor(config.color_background)
         r, g, b = bg_color.red(), bg_color.green(), bg_color.blue()
         a = config.background_opacity
-        self.probe_label.setFont(QFont(config.font_family))
+        self.probe_label.setFont(QFont(config.active_font_family))
         self.frame.setStyleSheet(f"""
             QFrame {{
                 background-color: rgba({r}, {g}, {b}, {a});
@@ -88,7 +88,7 @@ class Popup(QWidget):
             QLabel {{
                 background-color: transparent;
                 border: none;
-                font-family: "{config.font_family}";
+                font-family: "{config.active_font_family}";
             }}
             hr {{
                 border: none;
@@ -102,7 +102,7 @@ class Popup(QWidget):
         # Log font info
         actual_font = self.display_label.font()
         font_info = QFontInfo(actual_font)
-        logger.debug(f"[FONT DEBUG] Requested font family: '{config.font_family}' (or default)")
+        logger.debug(f"[FONT DEBUG] Requested font family: '{config.active_font_family}' (or default)")
         logger.debug(f"[FONT DEBUG]   -> Actual resolved font family: '{font_info.family()}'")
         logger.debug(f"[FONT DEBUG]   -> Actual style name: '{font_info.styleName()}'")
         logger.debug(f"[FONT DEBUG]   -> Actual point size: {font_info.pointSize()}")
@@ -116,12 +116,12 @@ class Popup(QWidget):
         screen = QApplication.primaryScreen()
         self.max_content_width = (int(screen.geometry().width() * 0.4)) - horizontal_padding
 
-        header_font = QFont(config.font_family)
+        header_font = QFont(config.active_font_family)
         header_font.setPixelSize(config.font_size_header)
         header_metrics = QFontMetrics(header_font)
         self.header_chars_per_line = self._find_chars_for_width(header_metrics, "Header")
 
-        def_font = QFont(config.font_family)
+        def_font = QFont(config.active_font_family)
         def_font.setPixelSize(config.font_size_definitions)
         def_metrics = QFontMetrics(def_font)
         self.def_chars_per_line = self._find_chars_for_width(def_metrics, "Definition")

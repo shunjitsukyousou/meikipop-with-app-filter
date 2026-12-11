@@ -425,6 +425,7 @@ def build_from_zip(
         dict_index: int,
         freq_override: dict,
         converter: StructuredContentConverter,
+        language: str = 'japanese',
 ) -> tuple:
     """
     Process one zip and return (entries, lookup_map_additions).
@@ -490,6 +491,20 @@ def build_from_zip(
             return freq_map.get((term, reading),
                                 freq_map.get((term, ''), DEFAULT_FREQ))
 
+        if language == 'chinese':
+            # Chinese: index every headword (simplified/traditional variants) by itself.
+            # Readings are pinyin, so there is no separate kana lookup path.
+            seen_terms: set = set()
+            for row in group_rows:
+                term = row[0]
+                reading = row[1]
+                if not term or term in seen_terms:
+                    continue
+                seen_terms.add(term)
+                freq = get_freq(term, reading)
+                lookup_map[term].append((term, reading or None, freq, entry_id))
+            continue
+
         seen_terms: set = set()
         seen_readings: set = set()
 
@@ -520,37 +535,34 @@ def build_from_zip(
 
 # ── Main ───────────────────────────────────────────────────────────────────────
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description='Import Yomitan dictionary zip(s) into dictionary.pkl')
-    parser.add_argument('zips', nargs='+', help='Path(s) to Yomitan .zip files')
-    parser.add_argument('-o', '--output', default=DEFAULT_OUTPUT,
-                        help=f'Output pickle path (default: {DEFAULT_OUTPUT})')
-    parser.add_argument('--no-ruby', dest='ruby', action='store_false', default=True,
-                        help='Strip furigana (ruby) annotations from definitions')
-    args = parser.parse_args(argv)
-
+def load_deconjugator_rules() -> list:
     if not os.path.exists(DECONJUGATOR_PATH):
-        print(f"ERROR: {DECONJUGATOR_PATH} not found. "
-              f"Please ensure deconjugator.json is in the package scripts directory.", file=sys.stderr)
-        sys.exit(1)
+        raise FileNotFoundError(
+            f"{DECONJUGATOR_PATH} not found. "
+            f"Please ensure deconjugator.json is in the package scripts directory.")
     with open(DECONJUGATOR_PATH, 'r', encoding='utf-8') as f:
-        deconjugator_rules = [r for r in json.load(f) if isinstance(r, dict)]
-    print(f"Loaded {len(deconjugator_rules)} deconjugator rules")
-    if not args.ruby:
-        print("Ruby annotations disabled (--no-ruby)")
+        return [r for r in json.load(f) if isinstance(r, dict)]
 
-    converter = StructuredContentConverter(use_ruby=args.ruby)
+
+def import_zips(zip_paths: list, output: str, language: str = 'japanese', use_ruby: bool = True) -> dict:
+    """
+    Import one or more Yomitan zips into a single pickle at `output`.
+    Returns a small summary dict: {'titles': [...], 'revision': str, 'entries': int, 'refs': int}.
+    """
+    deconjugator_rules = load_deconjugator_rules() if language == 'japanese' else []
+    print(f"Loaded {len(deconjugator_rules)} deconjugator rules")
+    converter = StructuredContentConverter(use_ruby=use_ruby)
 
     all_entries: dict = {}
     all_lookup_map: dict = defaultdict(list)
+    titles = []
+    revision = ''
 
-    for i, zip_path in enumerate(args.zips):
+    for i, zip_path in enumerate(zip_paths):
         if not os.path.isfile(zip_path):
-            print(f"ERROR: File not found: {zip_path}", file=sys.stderr)
-            sys.exit(1)
+            raise FileNotFoundError(f"File not found: {zip_path}")
 
-        print(f"\n[{i + 1}/{len(args.zips)}] Importing {os.path.basename(zip_path)} ...")
+        print(f"\n[{i + 1}/{len(zip_paths)}] Importing {os.path.basename(zip_path)} ({language}) ...")
         t0 = time.time()
 
         with zipfile.ZipFile(zip_path, 'r') as zf:
@@ -560,32 +572,69 @@ def main(argv=None):
                 print(f"    Title:    {idx.get('title', '(unknown)')}")
                 print(f"    Revision: {idx.get('revision', '(unknown)')}")
                 print(f"    Author:   {idx.get('author', '(unknown)')}")
+                titles.append(idx.get('title') or os.path.splitext(os.path.basename(zip_path))[0])
+                revision = revision or str(idx.get('revision', ''))
+            else:
+                titles.append(os.path.splitext(os.path.basename(zip_path))[0])
 
             entries, lookup_additions = build_from_zip(
-                zf, dict_index=i, freq_override={}, converter=converter)
+                zf, dict_index=i, freq_override={}, converter=converter, language=language)
 
+        # On entry_id collision (same sequence across different dicts), last writer wins.
         all_entries.update(entries)
         for surface, me_list in lookup_additions.items():
             all_lookup_map[surface].extend(me_list)
 
         print(f"    Done in {time.time() - t0:.1f}s")
 
-    print(f"\nTotal: {len(all_entries)} entries, "
-          f"{sum(len(v) for v in all_lookup_map.values())} lookup refs")
+    n_refs = sum(len(v) for v in all_lookup_map.values())
+    print(f"\nTotal: {len(all_entries)} entries, {n_refs} lookup refs")
 
-    print(f"\nSaving to {args.output} ...")
+    print(f"\nSaving to {output} ...")
     t0 = time.time()
     payload = {
         'entries': all_entries,
         'lookup_map': dict(all_lookup_map),
-        'kanji_entries': {},
+        'kanji_entries': {},  # not produced by yomitan import
         'deconjugator_rules': deconjugator_rules,
+        'language': language,
     }
-    with open(args.output, 'wb') as f:
+    os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
+    with open(output, 'wb') as f:
         pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
 
-    size_mb = os.path.getsize(args.output) / 1_048_576
+    size_mb = os.path.getsize(output) / 1_048_576
     print(f"Saved {size_mb:.1f} MB in {time.time() - t0:.1f}s")
+    return {'titles': titles, 'revision': revision, 'entries': len(all_entries), 'refs': n_refs}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description='Import Yomitan dictionary zip(s) into the meikipop dictionary library. '
+                    'Each zip is added as its own dictionary; the bundled default dictionary is never overwritten.')
+    parser.add_argument('zips', nargs='+', help='Path(s) to Yomitan .zip files')
+    parser.add_argument('-o', '--output', default=None,
+                        help='Instead of adding to the library, merge all zips into this standalone pickle file')
+    parser.add_argument('-l', '--language', choices=['auto', 'japanese', 'chinese'], default='auto',
+                        help='Dictionary language (default: auto-detect from the zip)')
+    parser.add_argument('--no-ruby', dest='ruby', action='store_false', default=True,
+                        help='Strip furigana (ruby) annotations from definitions')
+    args = parser.parse_args(argv)
+
+    from meikipop.dictionary.library import detect_language, library
+
+    try:
+        if args.output:
+            language = args.language if args.language != 'auto' else detect_language(args.zips[0])
+            import_zips(args.zips, args.output, language=language, use_ruby=args.ruby)
+        else:
+            for zip_path in args.zips:
+                language = args.language if args.language != 'auto' else detect_language(zip_path)
+                info = library.import_dictionary(zip_path, language=language, fmt='html', use_ruby=args.ruby)
+                print(f"Added '{info.title}' ({info.language}) to the dictionary library.")
+    except FileNotFoundError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
     print("\nImport complete.")
 
 

@@ -7,7 +7,8 @@ from PyQt6.QtWidgets import (QWidget, QDialog, QFormLayout, QComboBox,
                              QTabWidget, QSizePolicy, QFontComboBox)
 
 from meikipop.dictionary.lookup import Lookup
-from meikipop.config.config import config, APP_NAME, IS_WINDOWS
+from meikipop.config.config import config, APP_NAME, IS_WINDOWS, LANGUAGES
+from meikipop.gui.dictionary_manager import DictionaryManagerWidget
 from meikipop.gui.input import InputLoop
 from meikipop.gui.popup import Popup
 from meikipop.ocr.ocr import OcrProcessor
@@ -54,6 +55,13 @@ class SettingsDialog(QDialog):
 
         # Keep track of all form layouts to unify their spacing later
         self.form_layouts = []
+
+        # Dictionary-library changes are applied immediately; language switches on Save.
+        self._dicts_changed = False
+        self._language_changed = False
+        # Popup font is stored per language
+        self._pending_fonts = {'japanese': config.font_family, 'chinese': config.font_family_chinese}
+        self._font_language = config.language
 
         # Main vertical layout for the Dialog
         main_layout = QVBoxLayout(self)
@@ -307,18 +315,10 @@ class SettingsDialog(QDialog):
         self.form_layouts.append(typo_layout)
 
         self.font_family_combo = QFontComboBox()
-        self.font_family_combo.setWritingSystem(QFontDatabase.WritingSystem.Japanese)
         self._set_expanding(self.font_family_combo)
-        default_font_name = self.font().family()
-        if self.font_family_combo.findText(default_font_name) == -1:
-            self.font_family_combo.insertItem(0, default_font_name)
-        target_font_name = config.font_family if config.font_family else default_font_name
-        index = self.font_family_combo.findText(target_font_name)
-        if index != -1:
-            self.font_family_combo.setCurrentIndex(index)
-        else:
-            self.font_family_combo.setCurrentText(default_font_name)
-        typo_layout.addRow("Font Family:", self.font_family_combo)
+        self.font_family_label = QLabel()
+        self._load_font_for_language(config.language)
+        typo_layout.addRow(self.font_family_label, self.font_family_combo)
 
         self.font_size_header_spin = QSpinBox()
         self.font_size_header_spin.setRange(8, 72)
@@ -351,8 +351,47 @@ class SettingsDialog(QDialog):
         self.tab_appearance_layout.addWidget(color_group)
         self.tab_appearance_layout.addStretch()
 
+        # ==========================================
+        # TAB: Language & Dictionaries
+        # ==========================================
+        self.tab_dicts = QWidget()
+        self.tab_dicts_layout = QVBoxLayout(self.tab_dicts)
+
+        lang_group = QGroupBox("Language")
+        lang_layout = QFormLayout()
+        self.form_layouts.append(lang_layout)
+        self.language_combo = QComboBox()
+        for key, name in LANGUAGES.items():
+            self.language_combo.addItem(name, key)
+        self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(config.language)))
+        self.language_combo.setToolTip("Which language to look up. Only dictionaries of this language are loaded.")
+        self._set_expanding(self.language_combo)
+        self.language_combo.currentIndexChanged.connect(self._on_language_changed)
+        lang_layout.addRow("Lookup Language:", self.language_combo)
+        lang_group.setLayout(lang_layout)
+        self.tab_dicts_layout.addWidget(lang_group)
+
+        self.language_hint = QLabel()
+        self.language_hint.setWordWrap(True)
+        self.tab_dicts_layout.addWidget(self.language_hint)
+
+        self.dict_group = QGroupBox()
+        dict_layout = QVBoxLayout()
+        self.dict_manager = DictionaryManagerWidget(config.language)
+        self.dict_manager.changed.connect(self._on_dicts_changed)
+        dict_layout.addWidget(self.dict_manager)
+        note = QLabel("Dictionary changes are saved immediately. Imports are stored separately and never replace "
+                      "the default dictionary.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: gray;")
+        dict_layout.addWidget(note)
+        self.dict_group.setLayout(dict_layout)
+        self.tab_dicts_layout.addWidget(self.dict_group, 1)
+        self._update_language_texts()
+
         # Add tabs to main layout
         self.tabs.addTab(self.tab_general, "General")
+        self.tabs.addTab(self.tab_dicts, "Language && Dictionaries")
         self.tabs.addTab(self.tab_content, "Popup Content")
         self.tabs.addTab(self.tab_appearance, "Popup Appearance")
         main_layout.addWidget(self.tabs)
@@ -362,6 +401,7 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.save_and_accept)
         buttons.rejected.connect(self.reject)
         main_layout.addWidget(buttons)
+        self.finished.connect(self._on_finished)
 
         # Calculate Layout Alignment
         self._finalize_layout_styling()
@@ -402,6 +442,55 @@ class SettingsDialog(QDialog):
                 item = layout.itemAt(i, QFormLayout.ItemRole.LabelRole)
                 if item and item.widget():
                     item.widget().setMinimumWidth(max_label_width)
+
+    # ── language / dictionaries ──────────────────────────────────────────────
+    def _selected_language(self):
+        return self.language_combo.currentData() or config.language
+
+    def _load_font_for_language(self, language):
+        """Show the popup font configured for `language` in the font picker."""
+        self.font_family_combo.blockSignals(True)
+        self.font_family_combo.setWritingSystem(
+            QFontDatabase.WritingSystem.SimplifiedChinese if language == 'chinese'
+            else QFontDatabase.WritingSystem.Japanese)
+        default_font_name = self.font().family()
+        if self.font_family_combo.findText(default_font_name) == -1:
+            self.font_family_combo.insertItem(0, default_font_name)
+        target_font_name = self._pending_fonts.get(language) or default_font_name
+        index = self.font_family_combo.findText(target_font_name)
+        if index != -1:
+            self.font_family_combo.setCurrentIndex(index)
+        else:
+            self.font_family_combo.setCurrentText(default_font_name)
+        self.font_family_combo.blockSignals(False)
+        self.font_family_label.setText(f"Font Family ({LANGUAGES[language]}):")
+        self._font_language = language
+
+    def _on_language_changed(self):
+        language = self._selected_language()
+        # stash the font chosen for the previous language before switching the picker
+        self._pending_fonts[self._font_language] = self.font_family_combo.currentFont().family()
+        self._load_font_for_language(language)
+        self.dict_manager.set_language(language)
+        self._update_language_texts()
+
+    def _update_language_texts(self):
+        language = self._selected_language()
+        self.dict_group.setTitle(f"{LANGUAGES[language]} Dictionaries")
+        if language == 'chinese':
+            self.language_hint.setText(
+                "Tip: meikiocr is trained on Japanese text, so Google Lens is likely to "
+                "recognize simplified Chinese more reliably.")
+            self.language_hint.setVisible(True)
+        else:
+            self.language_hint.setVisible(False)
+
+    def _on_dicts_changed(self):
+        self._dicts_changed = True
+
+    def _on_finished(self, _result):
+        if self._dicts_changed or self._language_changed:
+            self.tray_icon.reload_dictionaries()
 
     def _update_auto_scan_state(self, is_checked):
         """Grays out auto scan options if the main toggle is off."""
@@ -526,7 +615,12 @@ class SettingsDialog(QDialog):
         config.popup_position_mode = self.popup_mode_map.get(selected_friendly_name, "flip_vertically")
         config.theme_name = self.theme_combo.currentText()
         config.background_opacity = self.opacity_slider.value()
-        config.font_family = self.font_family_combo.currentFont().family()
+        self._pending_fonts[self._font_language] = self.font_family_combo.currentFont().family()
+        config.font_family = self._pending_fonts['japanese'] or ''
+        config.font_family_chinese = self._pending_fonts['chinese'] or ''
+        new_language = self._selected_language()
+        self._language_changed = new_language != config.language
+        config.language = new_language
         config.font_size_header = self.font_size_header_spin.value()
         config.font_size_definitions = self.font_size_def_spin.value()
         config.save()

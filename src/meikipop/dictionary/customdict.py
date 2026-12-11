@@ -71,7 +71,56 @@ class Dictionary:
             logger.error(f"Failed to load dictionary: {e}")
             return False
 
-    def _download_dictionary(self) -> bool:
+    def merge_from_file(self, file_path: str, id_offset: int = 0) -> bool:
+        """
+        Merge another dictionary pickle into this one. Entry IDs of the merged
+        file are shifted by `id_offset` so several dictionaries can coexist.
+        """
+        logger.info(f"Loading dictionary from '{file_path}'")
+        start = time.perf_counter()
+        try:
+            with open(file_path, 'rb') as f:
+                data = pickle.load(f)
+        except Exception as e:
+            logger.error(f"Failed to load dictionary '{file_path}': {e}")
+            return False
+
+        entries = data.get('entries', {})
+        lookup_map = data.get('lookup_map', {})
+
+        if not self._is_loaded and id_offset == 0:
+            # First dictionary: adopt the structures directly (no copying)
+            self.entries = entries
+            self.lookup_map = defaultdict(list, lookup_map)
+        else:
+            if not isinstance(self.lookup_map, defaultdict):
+                self.lookup_map = defaultdict(list, self.lookup_map)
+            if id_offset:
+                for eid, senses in entries.items():
+                    self.entries[eid + id_offset] = senses
+                for surface, me_list in lookup_map.items():
+                    self.lookup_map[surface].extend(
+                        (wf, rd, fq, eid + id_offset) for wf, rd, fq, eid in me_list)
+            else:
+                self.entries.update(entries)
+                for surface, me_list in lookup_map.items():
+                    self.lookup_map[surface].extend(me_list)
+
+        for ch, kd in data.get('kanji_entries', {}).items():
+            self.kanji_entries.setdefault(ch, kd)
+        if not self.deconjugator_rules and data.get('deconjugator_rules'):
+            self.deconjugator_rules = data['deconjugator_rules']
+
+        self._is_loaded = True
+        logger.info(f"Merged '{file_path}' in {time.perf_counter() - start:.2f}s ({len(entries)} entries)")
+        return True
+
+    def redownload(self) -> bool:
+        """Re-download the bundled default dictionary (overwrites dictionary.pkl)."""
+        return self._download_dictionary()
+
+    @staticmethod
+    def _download_dictionary() -> bool:
         try:
             with urllib.request.urlopen(DICT_URL) as response:
                 data = response.read()

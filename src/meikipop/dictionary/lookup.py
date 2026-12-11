@@ -1,6 +1,7 @@
 # lookup.py
 import logging
 import math
+import os
 import re
 import threading
 from collections import OrderedDict
@@ -10,6 +11,7 @@ from typing import Dict, List, Tuple
 from meikipop.config.config import config, MAX_DICT_ENTRIES, DICT_PATH
 from meikipop.dictionary.customdict import Dictionary, WRITTEN_FORM_INDEX, READING_INDEX, FREQUENCY_INDEX, ENTRY_ID_INDEX, DEFAULT_FREQ
 from meikipop.dictionary.deconjugator import Deconjugator, Form
+from meikipop.dictionary.library import library
 
 KANJI_REGEX = re.compile(r'[\u4e00-\u9faf]')
 JAPANESE_SEPARATORS = {
@@ -18,6 +20,14 @@ JAPANESE_SEPARATORS = {
     "…", "︙", "‥", "︰", "＋", "＝", "－", "÷", "？", "！",
     "．", "～", "―", "!", "?",
 }
+CHINESE_SEPARATORS = JAPANESE_SEPARATORS | {
+    "，", "；", "“", "”", "‘", "’", "﹁", "﹂", "﹃", "﹄", "—", "·",
+    ",", ";", ":", ".", "(", ")", "\"", "'",
+}
+WHITESPACE_REGEX = re.compile(r'\s+')
+
+# Entry IDs of the n-th loaded dictionary are shifted by n * DICT_ID_STRIDE
+DICT_ID_STRIDE = 10 ** 12
 
 logger = logging.getLogger(__name__)
 
@@ -49,16 +59,85 @@ class Lookup(threading.Thread):
         self.popup_window = popup_window
         self.last_hit_result = None
 
-        self.dictionary = Dictionary()
         self.lookup_cache: OrderedDict = OrderedDict()
         self.CACHE_SIZE = 500
 
-        if not self.dictionary.load_dictionary(DICT_PATH):
+        # Guards swapping the dictionary while a lookup is running
+        self._dict_lock = threading.RLock()
+        self._reload_lock = threading.Lock()
+        self.is_reloading = False
+
+        self.language = config.language
+        self.dictionary, self.loaded_dictionaries = self._build_dictionary(self.language)
+        if self.language == 'japanese' and not self.loaded_dictionaries:
             raise RuntimeError("Failed to load dictionary.")
         self.deconjugator = Deconjugator(self.dictionary.deconjugator_rules)
 
+    @staticmethod
+    def _build_dictionary(language: str) -> Tuple[Dictionary, list]:
+        """Load and merge every enabled dictionary for `language`."""
+        dictionary = Dictionary()
+        loaded = []
+        active = library.active(language)
+        if not active:
+            logger.warning(f"No enabled dictionaries for language '{language}'. "
+                           f"Import one in Settings > Dictionaries.")
+        for n, info in enumerate(active):
+            if info.is_builtin:
+                if not dictionary._is_loaded and n == 0:
+                    ok = dictionary.load_dictionary(DICT_PATH)  # handles first-run download
+                else:
+                    ok = os.path.exists(DICT_PATH) or Dictionary._download_dictionary()
+                    ok = ok and dictionary.merge_from_file(DICT_PATH, id_offset=n * DICT_ID_STRIDE)
+            else:
+                ok = dictionary.merge_from_file(info.path, id_offset=n * DICT_ID_STRIDE)
+            if ok:
+                loaded.append(info.title)
+            else:
+                logger.error(f"Skipping dictionary '{info.title}' — it could not be loaded.")
+        if len(loaded) > 1:
+            dictionary._validate()
+        logger.info(f"Active language: {language} — dictionaries: {', '.join(loaded) or '(none)'}")
+        return dictionary, loaded
+
+    def reload(self, on_done=None):
+        """
+        Reload dictionaries for config.language in a background thread. Lookups
+        keep using the old dictionary until the new one is ready.
+        `on_done(success: bool, loaded_titles: list)` is called from the worker thread.
+        """
+        def worker():
+            with self._reload_lock:
+                self.is_reloading = True
+                language = config.language
+                success = False
+                loaded = []
+                try:
+                    dictionary, loaded = self._build_dictionary(language)
+                    deconjugator = Deconjugator(dictionary.deconjugator_rules)
+                    with self._dict_lock:
+                        self.dictionary = dictionary
+                        self.loaded_dictionaries = loaded
+                        self.deconjugator = deconjugator
+                        self.language = language
+                        self.lookup_cache = OrderedDict()
+                        self.last_hit_result = None
+                    success = True
+                except Exception:
+                    logger.exception("Failed to reload dictionaries.")
+                finally:
+                    self.is_reloading = False
+                if on_done:
+                    try:
+                        on_done(success, loaded)
+                    except Exception:
+                        logger.exception("Dictionary reload callback failed.")
+
+        threading.Thread(target=worker, daemon=True, name="DictionaryReload").start()
+
     def clear_cache(self):
-        self.lookup_cache = OrderedDict()
+        with self._dict_lock:
+            self.lookup_cache = OrderedDict()
 
     def run(self):
         logger.debug("Lookup thread started.")
@@ -80,13 +159,18 @@ class Lookup(threading.Thread):
                 logger.exception("An unexpected error occurred in the lookup loop. Continuing...")
         logger.debug("Lookup thread stopped.")
 
-    @staticmethod
-    def prepare_lookup_text(lookup_string: str) -> str:
+    def prepare_lookup_text(self, lookup_string: str) -> str:
         """Trim the raw hit-scan string to the text that is actually looked up."""
         text = (lookup_string or "").strip()
+        if self.language == 'chinese':
+            # Chinese has no spaces between words; OCR sometimes inserts them.
+            text = WHITESPACE_REGEX.sub('', text)
+            separators = CHINESE_SEPARATORS
+        else:
+            separators = JAPANESE_SEPARATORS
         text = text[:config.max_lookup_length]
         for i, ch in enumerate(text):
-            if ch in JAPANESE_SEPARATORS:
+            if ch in separators:
                 text = text[:i]
                 break
         return text
@@ -96,6 +180,10 @@ class Lookup(threading.Thread):
             return []
         logger.info(f"Looking up: {lookup_string}")  # keep at info level so people know whats up
 
+        with self._dict_lock:
+            return self._lookup_locked(lookup_string)
+
+    def _lookup_locked(self, lookup_string: str) -> List:
         text = self.prepare_lookup_text(lookup_string)
         if not text:
             return []
@@ -104,7 +192,10 @@ class Lookup(threading.Thread):
             self.lookup_cache.move_to_end(text)
             return self.lookup_cache[text]
 
-        results = self._do_lookup(text)
+        if self.language == 'chinese':
+            results = self._do_lookup_chinese(text)
+        else:
+            results = self._do_lookup(text)
 
         # Append kanji entry for the first character if applicable
         if config.show_kanji and KANJI_REGEX.match(text[0]):
@@ -187,6 +278,21 @@ class Lookup(threading.Thread):
                     if entry_id not in collected:
                         collected[entry_id] = (map_entry, form, prefix_len)
 
+        return self._format_and_sort(list(collected.values()), text)
+
+    def _do_lookup_chinese(self, text: str) -> List[DictionaryEntry]:
+        """
+        Chinese has no inflection: match every prefix of `text` directly against
+        the headwords, longest first. Sorted by (match_length DESC, priority DESC).
+        """
+        collected: Dict[int, Tuple[tuple, Form, int]] = {}
+        lookup_map = self.dictionary.lookup_map
+        for prefix_len in range(len(text), 0, -1):
+            prefix = text[:prefix_len]
+            for map_entry in lookup_map.get(prefix, ()):
+                entry_id = map_entry[ENTRY_ID_INDEX]
+                if entry_id not in collected:
+                    collected[entry_id] = (map_entry, Form(text=prefix), prefix_len)
         return self._format_and_sort(list(collected.values()), text)
 
     def _get_map_entries(self, text: str) -> List[tuple]:

@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QFrame, QApplication
 from meikipop.config.config import config, IS_MACOS
 from meikipop.dictionary.lookup import DictionaryEntry, KanjiEntry
 from meikipop.gui.magpie_manager import magpie_manager
+from meikipop.gui.audio import WordAudioPlayer, top_entry
 
 # macOS-specific imports for focus management
 if IS_MACOS:
@@ -34,6 +35,10 @@ class Popup(QWidget):
 
         self.shared_state = shared_state
         self.input_loop = input_loop
+
+        self.audio = WordAudioPlayer(self)
+        self._audio_hotkey_was_down = False
+        self._audio_hotkey_pending = False
 
         self.is_visible = False
         self.timer = QTimer(self)
@@ -189,11 +194,14 @@ class Popup(QWidget):
             self.setFixedSize(new_size)
         self._last_latest_data = latest_data
 
-        if self._latest_data and self.input_loop.is_virtual_hotkey_down() and config.is_enabled:
+        popup_active = bool(self._latest_data and self.input_loop.is_virtual_hotkey_down() and config.is_enabled)
+        if popup_active:
             self.show_popup()
             self._copy_lookup_text_to_clipboard()
         else:
             self.hide_popup()
+            self.audio.reset_auto()
+        self._handle_word_audio(latest_data if popup_active else None)
 
         mouse_pos = QCursor.pos()
         self.move_to(mouse_pos.x(), mouse_pos.y())
@@ -453,7 +461,32 @@ class Popup(QWidget):
 
         self.is_visible = True
 
+    def _handle_word_audio(self, entries):
+        """Play the hovered word: automatically, or on the audio hotkey's rising edge."""
+        mode = config.audio_mode
+        if mode == 'auto':
+            if entries:
+                self.audio.update_auto(entries)
+            return
+        if mode != 'hotkey':
+            return
+
+        down = self.input_loop.is_audio_hotkey_pressed()
+        if down and not self._audio_hotkey_was_down:
+            # remember the press so audio still plays if the popup appears a moment later
+            self._audio_hotkey_pending = True
+        if not down:
+            self._audio_hotkey_pending = False
+        if self._audio_hotkey_pending and entries:
+            entry = top_entry(entries)
+            if entry:
+                self.audio.play_entry(entry)
+                self._audio_hotkey_pending = False
+        self._audio_hotkey_was_down = down
+
     def reapply_settings(self):
+        if config.audio_mode == 'off':
+            self.audio.stop()
         logger.debug("Popup: Re-applying settings and triggering font recalibration.")
         self._apply_frame_stylesheet()
         # By setting is_calibrated to False, the main loop will automatically

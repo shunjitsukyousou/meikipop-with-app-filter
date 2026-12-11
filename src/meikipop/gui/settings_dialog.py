@@ -1,7 +1,9 @@
 # meikipop/gui/settings_dialog.py
-from PyQt6.QtCore import Qt
+import threading
+
+from PyQt6.QtCore import Qt, pyqtSignal, QObject
 from PyQt6.QtGui import QColor, QIcon, QFontDatabase
-from PyQt6.QtWidgets import (QWidget, QDialog, QFormLayout, QComboBox,
+from PyQt6.QtWidgets import (QFileDialog, QMessageBox, QProgressDialog, QWidget, QDialog, QFormLayout, QComboBox,
                              QSpinBox, QCheckBox, QPushButton, QColorDialog, QVBoxLayout, QHBoxLayout,
                              QGroupBox, QDialogButtonBox, QLabel, QSlider, QDoubleSpinBox,
                              QTabWidget, QSizePolicy, QFontComboBox)
@@ -9,6 +11,9 @@ from PyQt6.QtWidgets import (QWidget, QDialog, QFormLayout, QComboBox,
 from meikipop.dictionary.lookup import Lookup
 from meikipop.config.config import config, APP_NAME, IS_WINDOWS, LANGUAGES
 from meikipop.gui.dictionary_manager import DictionaryManagerWidget
+from meikipop.gui.audio import (AUDIO_MODES, AUDIO_SOURCES, voice_config_key, DEFAULT_KOKORO_PARENT)
+from meikipop.tts import kokoro
+from meikipop.dictionary.lookup import DictionaryEntry
 from meikipop.gui.input import InputLoop
 from meikipop.gui.popup import Popup
 from meikipop.ocr.ocr import OcrProcessor
@@ -39,6 +44,12 @@ THEMES = {
 }
 
 
+class _DownloadRelay(QObject):
+    """Carries progress from the download thread to the GUI thread."""
+    progress = pyqtSignal(int, int)
+    done = pyqtSignal(str)
+
+
 class SettingsDialog(QDialog):
     def __init__(self, ocr_processor: OcrProcessor, popup_window: Popup, input_loop: InputLoop, lookup: Lookup,
                  tray_icon, parent=None):
@@ -62,6 +73,12 @@ class SettingsDialog(QDialog):
         # Popup font is stored per language
         self._pending_fonts = {'japanese': config.font_family, 'chinese': config.font_family_chinese}
         self._font_language = config.language
+        # TTS voice is stored per language too
+        # Voices are stored per language and per source (system voice / Kokoro)
+        self._pending_voices = {voice_config_key(lang, src): getattr(config, voice_config_key(lang, src), '')
+                                for lang in LANGUAGES for src in ('tts', 'kokoro')}
+        self._voice_key = None
+        self._pending_model_dir = config.kokoro_model_dir
 
         # Main vertical layout for the Dialog
         main_layout = QVBoxLayout(self)
@@ -389,9 +406,113 @@ class SettingsDialog(QDialog):
         self.tab_dicts_layout.addWidget(self.dict_group, 1)
         self._update_language_texts()
 
+        # ==========================================
+        # TAB: Audio
+        # ==========================================
+        self.tab_audio = QWidget()
+        self.tab_audio_layout = QVBoxLayout(self.tab_audio)
+        audio_group = QGroupBox("Word Audio")
+        audio_layout = QFormLayout()
+        self.form_layouts.append(audio_layout)
+
+        self.audio_mode_combo = QComboBox()
+        for key, name in AUDIO_MODES.items():
+            self.audio_mode_combo.addItem(name, key)
+        self.audio_mode_combo.setCurrentIndex(max(0, self.audio_mode_combo.findData(config.audio_mode)))
+        self.audio_mode_combo.setToolTip("Automatic: speak the word as soon as the popup shows it.\n"
+                                         "Hotkey: speak the word under the cursor when you press the audio hotkey.")
+        self.audio_mode_combo.currentIndexChanged.connect(self._update_audio_state)
+        self._set_expanding(self.audio_mode_combo)
+        audio_layout.addRow("Play Audio:", self.audio_mode_combo)
+
+        self.audio_hotkey_label = QLabel("Audio Hotkey:")
+        self.audio_hotkey_combo = QComboBox()
+        self.audio_hotkey_combo.addItems(['ctrl', 'alt', 'shift', 'ctrl+shift', 'ctrl+alt', 'shift+alt'])
+        if IS_WINDOWS:
+            # the Windows backend understands any key name, e.g. "f8" or "ctrl+space"
+            self.audio_hotkey_combo.addItems(['f8', 'f9', 'ctrl+space'])
+            self.audio_hotkey_combo.setEditable(True)
+        self.audio_hotkey_combo.setCurrentText(config.audio_hotkey)
+        self.audio_hotkey_combo.setToolTip("Pressed while the popup is showing a word.")
+        self._set_expanding(self.audio_hotkey_combo)
+        audio_layout.addRow(self.audio_hotkey_label, self.audio_hotkey_combo)
+
+        self.audio_source_label = QLabel("Audio Source:")
+        self.audio_source_combo = QComboBox()
+        for key, name in AUDIO_SOURCES.items():
+            self.audio_source_combo.addItem(name, key)
+        self.audio_source_combo.setCurrentIndex(max(0, self.audio_source_combo.findData(config.audio_source)))
+        self.audio_source_combo.setToolTip(
+            "Kokoro: a neural voice that runs on your CPU, Japanese and Chinese, no internet needed.\n"
+            "System voice: the text-to-speech voices installed in your operating system.\n"
+            "JapanesePod101: native-speaker recordings for Japanese (needs internet); "
+            "other words use Kokoro.")
+        self.audio_source_combo.currentIndexChanged.connect(self._on_audio_source_changed)
+        self._set_expanding(self.audio_source_combo)
+        audio_layout.addRow(self.audio_source_label, self.audio_source_combo)
+
+        self.kokoro_label = QLabel("Kokoro Model:")
+        self.kokoro_container = QWidget()
+        kokoro_layout = QHBoxLayout(self.kokoro_container)
+        kokoro_layout.setContentsMargins(0, 0, 0, 0)
+        self.kokoro_status = QLabel()
+        self.kokoro_status.setWordWrap(True)
+        self.kokoro_folder_button = QPushButton("Choose Folder…")
+        self.kokoro_folder_button.setToolTip("Use an existing kokoro-multi-lang-v1_0 folder "
+                                             "(needs model.onnx, voices.bin, tokens.txt, lexicon-zh.txt).")
+        self.kokoro_folder_button.clicked.connect(self._choose_kokoro_folder)
+        self.kokoro_download_button = QPushButton("Download")
+        self.kokoro_download_button.setToolTip("Download the Kokoro model (about 350 MB, only once).")
+        self.kokoro_download_button.clicked.connect(self._download_kokoro)
+        kokoro_layout.addWidget(self.kokoro_status, 1)
+        kokoro_layout.addWidget(self.kokoro_folder_button)
+        kokoro_layout.addWidget(self.kokoro_download_button)
+        audio_layout.addRow(self.kokoro_label, self.kokoro_container)
+
+        self.voice_label = QLabel()
+        self.voice_combo = QComboBox()
+        self._set_expanding(self.voice_combo)
+        audio_layout.addRow(self.voice_label, self.voice_combo)
+
+        self.kokoro_speed_label = QLabel("Speaking Speed:")
+        self.kokoro_speed_spin = QDoubleSpinBox()
+        self.kokoro_speed_spin.setRange(0.6, 1.4)
+        self.kokoro_speed_spin.setSingleStep(0.05)
+        self.kokoro_speed_spin.setDecimals(2)
+        self.kokoro_speed_spin.setSuffix("×")
+        self.kokoro_speed_spin.setValue(float(config.kokoro_speed))
+        audio_layout.addRow(self.kokoro_speed_label, self.kokoro_speed_spin)
+
+        self.volume_container = QWidget()
+        volume_layout = QHBoxLayout(self.volume_container)
+        volume_layout.setContentsMargins(0, 0, 0, 0)
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setValue(config.audio_volume)
+        self.volume_value_label = QLabel(f"{config.audio_volume}%")
+        self.volume_value_label.setMinimumWidth(40)
+        self.volume_slider.valueChanged.connect(lambda v: self.volume_value_label.setText(f"{v}%"))
+        volume_layout.addWidget(self.volume_slider)
+        volume_layout.addWidget(self.volume_value_label)
+        audio_layout.addRow("Volume:", self.volume_container)
+
+        self.audio_test_button = QPushButton("Play Sample")
+        self.audio_test_button.clicked.connect(self._play_audio_sample)
+        audio_layout.addRow("", self.audio_test_button)
+
+        audio_group.setLayout(audio_layout)
+        self.tab_audio_layout.addWidget(audio_group)
+        self.voice_status = QLabel()
+        self.voice_status.setWordWrap(True)
+        self.tab_audio_layout.addWidget(self.voice_status)
+        self.tab_audio_layout.addStretch()
+        self._refresh_voice_combo()
+        self._update_kokoro_status()
+
         # Add tabs to main layout
         self.tabs.addTab(self.tab_general, "General")
         self.tabs.addTab(self.tab_dicts, "Language && Dictionaries")
+        self.tabs.addTab(self.tab_audio, "Audio")
         self.tabs.addTab(self.tab_content, "Popup Content")
         self.tabs.addTab(self.tab_appearance, "Popup Appearance")
         main_layout.addWidget(self.tabs)
@@ -412,6 +533,7 @@ class SettingsDialog(QDialog):
         self._update_focus_filter_state(self.focus_scan_check.isChecked())
         self._update_glens_state(self.ocr_provider_combo.currentText())
         self._update_kanji_options_state(self.show_kanji_check.isChecked())
+        self._update_audio_state()
 
     def _set_expanding(self, widget):
         """Helper to let a widget expand horizontally"""
@@ -473,6 +595,7 @@ class SettingsDialog(QDialog):
         self._load_font_for_language(language)
         self.dict_manager.set_language(language)
         self._update_language_texts()
+        self._refresh_voice_combo()
 
     def _update_language_texts(self):
         language = self._selected_language()
@@ -484,6 +607,158 @@ class SettingsDialog(QDialog):
             self.language_hint.setVisible(True)
         else:
             self.language_hint.setVisible(False)
+
+    # ── audio ────────────────────────────────────────────────────────────────
+    def _effective_model_dir(self):
+        return self._pending_model_dir or f"{DEFAULT_KOKORO_PARENT}/{kokoro.MODEL_NAME}"
+
+    def _voice_source(self):
+        """Which voice list applies to the selected source and language."""
+        source = self.audio_source_combo.currentData()
+        if source == 'tts':
+            return 'tts'
+        return 'kokoro'  # Kokoro, and the Kokoro fallback of JapanesePod101
+
+    def _refresh_voice_combo(self):
+        # stash the voice picked for the list that is being replaced
+        if self._voice_key is not None:
+            self._pending_voices[self._voice_key] = self.voice_combo.currentData() or ''
+        language = self._selected_language()
+        source = self._voice_source()
+        key = voice_config_key(language, source)
+        self.voice_label.setText(f"Voice ({LANGUAGES[language]}):")
+        self.voice_combo.clear()
+        status = ""
+        if source == 'kokoro':
+            for vid, label in kokoro.VOICES[language].items():
+                self.voice_combo.addItem(label, vid)
+            wanted = self._pending_voices.get(key) or kokoro.DEFAULT_VOICES[language]
+        else:
+            self.voice_combo.addItem("Automatic", '')
+            voices = self.popup_window.audio.available_voices(language)
+            for name in voices:
+                self.voice_combo.addItem(name, name)
+            wanted = self._pending_voices.get(key, '')
+            if not voices:
+                status = (f"No {LANGUAGES[language]} system voice is installed, so this source won't play "
+                          f"anything. Use the Kokoro AI voice instead.")
+        idx = self.voice_combo.findData(wanted)
+        if idx == -1 and wanted:  # configured voice not installed right now: keep it selectable
+            self.voice_combo.addItem(f"{wanted} (not found)", wanted)
+            idx = self.voice_combo.count() - 1
+        self.voice_combo.setCurrentIndex(max(0, idx))
+        self._voice_key = key
+        self.voice_status.setText(status)
+        self.voice_status.setVisible(bool(status))
+
+    def _on_audio_source_changed(self):
+        self._refresh_voice_combo()
+        self._update_kokoro_status()
+        self._update_audio_state()
+
+    def _update_kokoro_status(self):
+        ready = kokoro.model_ready(self._effective_model_dir())
+        if ready:
+            self.kokoro_status.setText("✓ Ready")
+            self.kokoro_status.setToolTip(self._effective_model_dir())
+        else:
+            self.kokoro_status.setText("Not installed")
+            self.kokoro_status.setToolTip("Download it (about 350 MB) or choose an existing "
+                                          "kokoro-multi-lang-v1_0 folder.")
+        self.kokoro_download_button.setText("Re-download" if ready else "Download")
+
+    def _choose_kokoro_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose the kokoro-multi-lang-v1_0 folder",
+                                                  self._pending_model_dir or "")
+        if not folder:
+            return
+        if not kokoro.model_ready(folder):
+            QMessageBox.warning(self, "Not a Kokoro Model Folder",
+                                "That folder is missing some of these files:\n"
+                                + "\n".join(kokoro.MODEL_FILES)
+                                + "\n\nPick the kokoro-multi-lang-v1_0 folder from sherpa-onnx.")
+            return
+        self._pending_model_dir = folder
+        self._update_kokoro_status()
+
+    def _download_kokoro(self):
+        progress = QProgressDialog("Downloading the Kokoro voice model…", "Cancel", 0, 100, self)
+        progress.setWindowTitle("Kokoro Voice")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+        stop = threading.Event()
+        progress.canceled.connect(stop.set)
+
+        relay = _DownloadRelay(self)
+        relay.progress.connect(lambda done, total: (
+            progress.setMaximum(100), progress.setValue(int(done * 100 / total)) if total else None,
+            progress.setLabelText(f"Downloading the Kokoro voice model… {done / 1048576:.0f}"
+                                  + (f" / {total / 1048576:.0f} MB" if total else " MB")
+                                  + ("\nUnpacking…" if total and done >= total else ""))))
+
+        def finished(error):
+            progress.close()
+            if error:
+                if not stop.is_set():
+                    QMessageBox.warning(self, "Download Failed", f"Could not download the Kokoro model:\n{error}")
+                return
+            self._pending_model_dir = ''  # the default location
+            self._update_kokoro_status()
+            QMessageBox.information(self, "Kokoro Voice", "The Kokoro voice is ready.")
+
+        relay.done.connect(finished)
+
+        def work():
+            try:
+                kokoro.download_model(DEFAULT_KOKORO_PARENT,
+                                      progress=lambda d, t: relay.progress.emit(d, t), stop=stop)
+                relay.done.emit("")
+            except Exception as e:
+                relay.done.emit(str(e))
+
+        threading.Thread(target=work, daemon=True, name="KokoroDownload").start()
+        progress.show()
+
+    def _update_audio_state(self):
+        mode = self.audio_mode_combo.currentData()
+        enabled = mode != 'off'
+        uses_kokoro = self.audio_source_combo.currentData() in ('kokoro', 'jpod101')
+        for w in (self.audio_source_combo, self.audio_source_label, self.voice_combo, self.voice_label,
+                  self.volume_container, self.audio_test_button, self.kokoro_container, self.kokoro_label,
+                  self.kokoro_speed_spin, self.kokoro_speed_label):
+            w.setEnabled(enabled)
+        for w in (self.kokoro_container, self.kokoro_label, self.kokoro_speed_spin, self.kokoro_speed_label):
+            w.setVisible(uses_kokoro)
+        self.audio_hotkey_combo.setEnabled(mode == 'hotkey')
+        self.audio_hotkey_label.setEnabled(mode == 'hotkey')
+
+    def _apply_audio_values(self):
+        """Copy the audio controls into config (used for Save, and temporarily for Play Sample)."""
+        self._pending_voices[self._voice_key] = self.voice_combo.currentData() or ''
+        config.audio_source = self.audio_source_combo.currentData()
+        config.audio_volume = self.volume_slider.value()
+        config.kokoro_speed = round(self.kokoro_speed_spin.value(), 2)
+        config.kokoro_model_dir = self._pending_model_dir
+        for key, voice in self._pending_voices.items():
+            setattr(config, key, voice)
+
+    def _play_audio_sample(self):
+        language = self._selected_language()
+        sample = (DictionaryEntry(id=0, written_form='日本語', reading='にほんご', senses=[], freq=0,
+                                  deconjugation_process=())
+                  if language == 'japanese' else
+                  DictionaryEntry(id=0, written_form='你好', reading='nǐ hǎo', senses=[], freq=0,
+                                  deconjugation_process=()))
+        # play with the values currently shown in the dialog, without saving them
+        keys = ['audio_source', 'audio_volume', 'kokoro_speed', 'kokoro_model_dir', *self._pending_voices]
+        saved = {k: getattr(config, k) for k in keys}
+        self._apply_audio_values()
+        try:
+            self.popup_window.audio.play_entry(sample, language)
+        finally:
+            for k, v in saved.items():
+                setattr(config, k, v)
 
     def _on_dicts_changed(self):
         self._dicts_changed = True
@@ -621,6 +896,13 @@ class SettingsDialog(QDialog):
         new_language = self._selected_language()
         self._language_changed = new_language != config.language
         config.language = new_language
+
+        config.audio_mode = self.audio_mode_combo.currentData()
+        config.audio_hotkey = self.audio_hotkey_combo.currentText().strip().lower() or 'ctrl'
+        self._apply_audio_values()
+        if config.audio_mode != 'off' and config.audio_source in ('kokoro', 'jpod101') \
+                and kokoro.model_ready(self._effective_model_dir()):
+            self.popup_window.audio.preload_kokoro()
         config.font_size_header = self.font_size_header_spin.value()
         config.font_size_definitions = self.font_size_def_spin.value()
         config.save()

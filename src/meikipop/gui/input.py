@@ -150,6 +150,33 @@ class InputLoop(threading.Thread):
             self.keyboard_controller = WindowsKeyboardController(self.hotkey_str)
 
         self.started_auto_mode = False
+        self.audio_keyboard_controller = self._make_controller(config.audio_hotkey)
+
+    @staticmethod
+    def _make_controller(hotkey_str):
+        """Build a keyboard controller, or None if the hotkey isn't supported on this platform."""
+        hotkey_str = (hotkey_str or '').strip().lower()
+        if not hotkey_str:
+            return None
+        try:
+            if IS_LINUX:
+                return LinuxX11KeyboardController(hotkey_str)
+            elif IS_MACOS:
+                return MacOSKeyboardController(hotkey_str)
+            return WindowsKeyboardController(hotkey_str)
+        except SystemExit:  # the controllers exit on unsupported keys; don't take the app down for audio
+            logger.error(f"Audio hotkey '{hotkey_str}' is not supported on this platform. "
+                         f"Use shift/ctrl/alt combinations.")
+            return None
+
+    def is_audio_hotkey_pressed(self) -> bool:
+        controller = self.audio_keyboard_controller
+        if controller is None:
+            return False
+        try:
+            return controller.is_hotkey_pressed()
+        except Exception:
+            return False
 
     def run(self):
         logger.debug("Input thread started.")
@@ -218,6 +245,7 @@ class InputLoop(threading.Thread):
             self.keyboard_controller = MacOSKeyboardController(self.hotkey_str)
         else: # IS_WINDOWS
             self.keyboard_controller = WindowsKeyboardController(self.hotkey_str)
+        self.audio_keyboard_controller = self._make_controller(config.audio_hotkey)
 
     @staticmethod
     def get_mouse_pos():

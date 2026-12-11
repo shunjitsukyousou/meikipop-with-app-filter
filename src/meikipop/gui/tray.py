@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QApplication
 
 from meikipop.config.config import APP_NAME, config, IS_WINDOWS, LANGUAGES
 from meikipop.gui.settings_dialog import SettingsDialog
+from meikipop.gui.audio import AUDIO_MODES
 from meikipop.ocr.ocr import OcrProcessor
 from meikipop.utils.paths import paths
 
@@ -56,6 +57,18 @@ class TrayIcon(QSystemTrayIcon):
             action.setChecked(key == config.language)
             self.language_action_group.addAction(action)
         self.dictionaries_reloaded.connect(self._on_dictionaries_reloaded)
+
+        # Word Audio
+        audio_menu = self.menu.addMenu("Word Audio")
+        self.audio_action_group = QActionGroup(self)
+        self.audio_action_group.setExclusive(True)
+        self.audio_action_group.triggered.connect(self._on_audio_mode_selected)
+        for key, name in AUDIO_MODES.items():
+            action = audio_menu.addAction(name)
+            action.setCheckable(True)
+            action.setData(key)
+            action.setChecked(key == config.audio_mode)
+            self.audio_action_group.addAction(action)
 
         self.menu.addSeparator()
 
@@ -196,6 +209,13 @@ class TrayIcon(QSystemTrayIcon):
         self.popup_window.reapply_settings()  # popup font is per language
         self.reload_dictionaries()
 
+    def _on_audio_mode_selected(self, action: QAction):
+        mode = action.data()
+        if mode != config.audio_mode:
+            config.audio_mode = mode
+            config.save()
+            self.popup_window.reapply_settings()
+
     def reload_dictionaries(self):
         """Reload the dictionaries for config.language in the background."""
         self.setToolTip(f"{APP_NAME} — loading {LANGUAGES[config.language]} dictionaries…")
@@ -219,6 +239,10 @@ class TrayIcon(QSystemTrayIcon):
         """Updates the tray menu's checkmarks to reflect the current config."""
         for action in self.language_action_group.actions():
             if action.data() == config.language:
+                action.setChecked(True)
+                break
+        for action in self.audio_action_group.actions():
+            if action.data() == config.audio_mode:
                 action.setChecked(True)
                 break
 

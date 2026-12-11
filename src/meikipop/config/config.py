@@ -49,7 +49,17 @@ class Config:
             'auto_scan_on_mouse_move': True,
             'focus_scan_only': False,
             'focus_scan_process': '',
-            'magpie_compatibility': True
+            'magpie_compatibility': True,
+            'audio_mode': 'auto',
+            'audio_hotkey': 'ctrl',
+            'audio_source': 'kokoro',
+            'audio_volume': 100,
+            'kokoro_model_dir': '',
+            'kokoro_voice_japanese': 'jf_alpha',
+            'kokoro_voice_chinese': 'zf_xiaoxiao',
+            'kokoro_speed': 1.0,
+            'tts_voice_japanese': '',
+            'tts_voice_chinese': ''
         },
         'Theme': {
             'theme_name': 'Nazeka',
@@ -103,6 +113,11 @@ class Config:
         if self.language not in LANGUAGES:
             logger.warning(f"Unknown language '{self.language}' in config, falling back to '{DEFAULT_LANGUAGE}'.")
             self.language = DEFAULT_LANGUAGE
+
+        if self.audio_mode not in ('off', 'auto', 'hotkey'):
+            self.audio_mode = 'auto'
+        if self.audio_source not in ('kokoro', 'tts', 'jpod101'):
+            self.audio_source = 'kokoro'
 
         self.is_enabled = True
         if found:

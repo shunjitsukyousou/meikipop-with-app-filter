@@ -153,6 +153,15 @@ meikipop can look up **japanese** or **simplified chinese**. switch between them
 
 the *language & dictionaries* tab lets you import yomitan `.zip` files, enable/disable, reorder and remove them. each import is stored as its own dictionary and **never overwrites the default dictionary**. if an older version of meikipop did overwrite it, use *re-download default*.
 
+## word audio
+
+meikipop can say the word in the popup out loud. under *settings → audio* (or the tray's *word audio* menu) choose **automatic** (plays when the popup settles on a word), **only with audio hotkey**, or **off**.
+
+audio sources:
+* **kokoro ai voice (default)** — [kokoro-82m](https://huggingface.co/hexgrad/Kokoro-82M) running locally on the cpu, japanese and chinese, no internet needed after setup. click *download* in the audio tab (about 350 mb, once) or *choose folder* to reuse an existing sherpa-onnx `kokoro-multi-lang-v1_0` folder. japanese is read from the dictionary reading using misaki's kana phoneme table.
+* **system voice** — your operating system's text-to-speech voices (requires a japanese/chinese voice to be installed).
+* **japanesepod101** — native recordings for japanese (needs internet, cached locally); words without a recording use kokoro.
+
 imports also work from the command line (they are added to the same library):
 
 ```bash

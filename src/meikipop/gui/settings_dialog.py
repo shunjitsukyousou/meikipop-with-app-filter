@@ -6,11 +6,12 @@ from PyQt6.QtGui import QColor, QIcon, QFontDatabase
 from PyQt6.QtWidgets import (QFileDialog, QMessageBox, QProgressDialog, QWidget, QDialog, QFormLayout, QComboBox,
                              QSpinBox, QCheckBox, QPushButton, QColorDialog, QVBoxLayout, QHBoxLayout,
                              QGroupBox, QDialogButtonBox, QLabel, QSlider, QDoubleSpinBox,
-                             QTabWidget, QSizePolicy, QFontComboBox)
+                             QTabWidget, QSizePolicy, QFontComboBox, QListWidget, QListWidgetItem)
 
 from meikipop.dictionary.lookup import Lookup
 from meikipop.config.config import config, APP_NAME, IS_WINDOWS, LANGUAGES
 from meikipop.gui.dictionary_manager import DictionaryManagerWidget
+from meikipop.gui.hotkey_edit import HotkeyEdit
 from meikipop.gui.audio import (AUDIO_MODES, AUDIO_SOURCES, voice_config_key, DEFAULT_KOKORO_PARENT)
 from meikipop.tts import kokoro
 from meikipop.dictionary.lookup import DictionaryEntry
@@ -62,7 +63,7 @@ class SettingsDialog(QDialog):
 
         self.setWindowTitle(f"{APP_NAME} Settings")
         self.setWindowIcon(QIcon("icon.ico"))
-        self.setMinimumWidth(400)
+        self.setMinimumWidth(660)
 
         # Keep track of all form layouts to unify their spacing later
         self.form_layouts = []
@@ -96,12 +97,6 @@ class SettingsDialog(QDialog):
         core_group = QGroupBox("Core Settings")
         core_layout = QFormLayout()
         self.form_layouts.append(core_layout)
-
-        self.hotkey_combo = QComboBox()
-        self.hotkey_combo.addItems(['ctrl', 'shift', 'alt', 'ctrl+shift', 'ctrl+alt', 'shift+alt', 'ctrl+shift+alt'])
-        self.hotkey_combo.setCurrentText(config.hotkey)
-        self._set_expanding(self.hotkey_combo)
-        core_layout.addRow("Hotkey:", self.hotkey_combo)
 
         self.ocr_provider_combo = QComboBox()
         self.ocr_provider_combo.addItems(self.ocr_processor.available_providers.keys())
@@ -189,18 +184,38 @@ class SettingsDialog(QDialog):
         focus_layout.addRow("Scan Only When Focused:", self.focus_scan_check)
 
         self.focus_process_container = QWidget()
-        focus_process_layout = QHBoxLayout(self.focus_process_container)
+        focus_process_layout = QVBoxLayout(self.focus_process_container)
         focus_process_layout.setContentsMargins(0, 0, 0, 0)
+        self.focus_process_list = QListWidget()
+        self.focus_process_list.setToolTip("meikipop scans while any of these programs has focus.")
+        self.focus_process_list.setMaximumHeight(110)
+        self.focus_process_list.itemSelectionChanged.connect(self._update_focus_buttons)
+        for name in config.focus_scan_processes:
+            self.focus_process_list.addItem(name)
+        focus_process_layout.addWidget(self.focus_process_list)
+
+        add_row = QHBoxLayout()
         self.focus_process_combo = QComboBox()
         self.focus_process_combo.setEditable(True)
         self.focus_process_combo.setToolTip(
-            "Choose a running application, or type an executable name such as game.exe.")
+            "Choose a running application, or type an executable name such as game.exe, then click Add.")
+        self.focus_process_combo.lineEdit().setPlaceholderText("Pick a running program or type game.exe")
+        self.focus_process_combo.lineEdit().returnPressed.connect(self._add_focus_process)
         self._set_expanding(self.focus_process_combo)
+        self.focus_add_button = QPushButton("Add")
+        self.focus_add_button.clicked.connect(self._add_focus_process)
+        self.focus_remove_button = QPushButton("Remove")
+        self.focus_remove_button.clicked.connect(self._remove_focus_process)
         self.focus_refresh_button = QPushButton("Refresh")
+        self.focus_refresh_button.setToolTip("Reload the list of running programs")
         self.focus_refresh_button.clicked.connect(self._refresh_running_apps)
-        focus_process_layout.addWidget(self.focus_process_combo, 1)
-        focus_process_layout.addWidget(self.focus_refresh_button)
-        focus_layout.addRow("Target Program:", self.focus_process_container)
+        focus_process_layout.addWidget(self.focus_process_combo)
+        add_row.addWidget(self.focus_add_button)
+        add_row.addWidget(self.focus_remove_button)
+        add_row.addStretch()
+        add_row.addWidget(self.focus_refresh_button)
+        focus_process_layout.addLayout(add_row)
+        focus_layout.addRow("Target Programs:", self.focus_process_container)
 
         self._refresh_running_apps()
 
@@ -425,18 +440,6 @@ class SettingsDialog(QDialog):
         self._set_expanding(self.audio_mode_combo)
         audio_layout.addRow("Play Audio:", self.audio_mode_combo)
 
-        self.audio_hotkey_label = QLabel("Audio Hotkey:")
-        self.audio_hotkey_combo = QComboBox()
-        self.audio_hotkey_combo.addItems(['ctrl', 'alt', 'shift', 'ctrl+shift', 'ctrl+alt', 'shift+alt'])
-        if IS_WINDOWS:
-            # the Windows backend understands any key name, e.g. "f8" or "ctrl+space"
-            self.audio_hotkey_combo.addItems(['f8', 'f9', 'ctrl+space'])
-            self.audio_hotkey_combo.setEditable(True)
-        self.audio_hotkey_combo.setCurrentText(config.audio_hotkey)
-        self.audio_hotkey_combo.setToolTip("Pressed while the popup is showing a word.")
-        self._set_expanding(self.audio_hotkey_combo)
-        audio_layout.addRow(self.audio_hotkey_label, self.audio_hotkey_combo)
-
         self.audio_source_label = QLabel("Audio Source:")
         self.audio_source_combo = QComboBox()
         for key, name in AUDIO_SOURCES.items():
@@ -509,8 +512,53 @@ class SettingsDialog(QDialog):
         self._refresh_voice_combo()
         self._update_kokoro_status()
 
+        # ==========================================
+        # TAB: Hotkeys
+        # ==========================================
+        self.tab_hotkeys = QWidget()
+        self.tab_hotkeys_layout = QVBoxLayout(self.tab_hotkeys)
+        hotkey_group = QGroupBox("Hotkeys")
+        hotkey_layout = QFormLayout()
+        self.form_layouts.append(hotkey_layout)
+
+        self.hotkey_combo = QComboBox()
+        self.hotkey_combo.addItems(['ctrl', 'shift', 'alt', 'ctrl+shift', 'ctrl+alt', 'shift+alt', 'ctrl+shift+alt'])
+        self.hotkey_combo.setCurrentText(config.hotkey)
+        self.hotkey_combo.setToolTip("Hold to scan (manual mode) and show the popup.")
+        self.hotkey_combo.currentTextChanged.connect(self._check_hotkey_conflicts)
+        self._set_expanding(self.hotkey_combo)
+        hotkey_layout.addRow("Lookup (hold):", self.hotkey_combo)
+
+        self.language_hotkey_edit = HotkeyEdit(config.language_hotkey, allow_keys=IS_WINDOWS)
+        self.language_hotkey_edit.setToolTip("Switches between Japanese and Simplified Chinese. "
+                                             "Click the field and press the keys.")
+        self.language_hotkey_edit.changed.connect(self._check_hotkey_conflicts)
+        hotkey_layout.addRow("Switch Language:", self.language_hotkey_edit)
+
+        self.audio_hotkey_label = QLabel("Play Word Audio:")
+        self.audio_hotkey_edit = HotkeyEdit(config.audio_hotkey, allow_keys=IS_WINDOWS, allow_empty=False)
+        self.audio_hotkey_edit.setToolTip("Used when Audio > Play Audio is set to 'Only with audio hotkey'. "
+                                          "Press it while the popup shows a word.")
+        self.audio_hotkey_edit.changed.connect(self._check_hotkey_conflicts)
+        hotkey_layout.addRow(self.audio_hotkey_label, self.audio_hotkey_edit)
+
+        hotkey_group.setLayout(hotkey_layout)
+        self.tab_hotkeys_layout.addWidget(hotkey_group)
+        hint = QLabel("Click a field and press the key combination. Esc cancels, ✕ disables the hotkey."
+                      + ("" if IS_WINDOWS else "\nOn this platform only ctrl / shift / alt combinations work."))
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: gray;")
+        self.tab_hotkeys_layout.addWidget(hint)
+        self.hotkey_conflict_label = QLabel()
+        self.hotkey_conflict_label.setWordWrap(True)
+        self.hotkey_conflict_label.setStyleSheet("color: #d9822b;")
+        self.tab_hotkeys_layout.addWidget(self.hotkey_conflict_label)
+        self.tab_hotkeys_layout.addStretch()
+        self._check_hotkey_conflicts()
+
         # Add tabs to main layout
         self.tabs.addTab(self.tab_general, "General")
+        self.tabs.addTab(self.tab_hotkeys, "Hotkeys")
         self.tabs.addTab(self.tab_dicts, "Language && Dictionaries")
         self.tabs.addTab(self.tab_audio, "Audio")
         self.tabs.addTab(self.tab_content, "Popup Content")
@@ -730,8 +778,10 @@ class SettingsDialog(QDialog):
             w.setEnabled(enabled)
         for w in (self.kokoro_container, self.kokoro_label, self.kokoro_speed_spin, self.kokoro_speed_label):
             w.setVisible(uses_kokoro)
-        self.audio_hotkey_combo.setEnabled(mode == 'hotkey')
-        self.audio_hotkey_label.setEnabled(mode == 'hotkey')
+        if hasattr(self, 'audio_hotkey_edit'):
+            self.audio_hotkey_edit.setEnabled(mode == 'hotkey')
+            self.audio_hotkey_label.setEnabled(mode == 'hotkey')
+            self._check_hotkey_conflicts()
 
     def _apply_audio_values(self):
         """Copy the audio controls into config (used for Save, and temporarily for Play Sample)."""
@@ -778,44 +828,68 @@ class SettingsDialog(QDialog):
 
     def _update_focus_filter_state(self, is_checked):
         """Enable target-app controls only when foreground filtering is enabled."""
-        self.focus_process_combo.setEnabled(is_checked)
-        self.focus_refresh_button.setEnabled(is_checked)
+        self.focus_process_container.setEnabled(is_checked)
+        self._update_focus_buttons()
+
+    def _update_focus_buttons(self):
+        self.focus_remove_button.setEnabled(bool(self.focus_process_list.selectedItems()))
 
     def _refresh_running_apps(self):
-        """Refresh focusable applications while preserving the configured/typed target."""
-        current_target = getattr(config, "focus_scan_process", "")
-        if hasattr(self, "focus_process_combo") and self.focus_process_combo.currentText().strip():
-            data = self.focus_process_combo.currentData()
-            current_target = data if data else self.focus_process_combo.currentText().split(" — ", 1)[0].strip()
-
+        """Fill the picker with running applications, keeping whatever is typed."""
+        typed = self.focus_process_combo.currentText()
         self.focus_process_combo.blockSignals(True)
         self.focus_process_combo.clear()
-
-        target_index = -1
         for process_name, window_title in list_visible_applications():
-            label = f"{process_name} — {window_title}"
-            self.focus_process_combo.addItem(label, process_name)
-            if current_target and process_name.casefold() == current_target.casefold():
-                target_index = self.focus_process_combo.count() - 1
-
-        if target_index >= 0:
-            self.focus_process_combo.setCurrentIndex(target_index)
-        elif current_target:
-            # Keep a configured app available even if it is not currently running.
-            self.focus_process_combo.addItem(current_target, current_target)
-            self.focus_process_combo.setCurrentIndex(self.focus_process_combo.count() - 1)
-        else:
-            self.focus_process_combo.setCurrentIndex(-1)
-            self.focus_process_combo.setEditText("")
-
+            self.focus_process_combo.addItem(f"{process_name} — {window_title}", process_name)
+        self.focus_process_combo.setCurrentIndex(-1)
+        self.focus_process_combo.setEditText(typed)
         self.focus_process_combo.blockSignals(False)
 
-    def _selected_focus_process(self):
+    def _typed_focus_process(self):
         text = self.focus_process_combo.currentText().strip()
-        data = self.focus_process_combo.currentData()
-        if data and (text == data or text.startswith(f"{data} — ")):
-            return data.strip()
-        return text.split(" — ", 1)[0].strip()
+        idx = self.focus_process_combo.findText(text)
+        data = self.focus_process_combo.itemData(idx) if idx >= 0 else None
+        return (data or text.split(" — ", 1)[0]).strip()
+
+    def _focus_processes(self):
+        return [self.focus_process_list.item(i).text() for i in range(self.focus_process_list.count())]
+
+    def _add_focus_process(self):
+        name = self._typed_focus_process()
+        if not name:
+            return
+        existing = [p.casefold() for p in self._focus_processes()]
+        if name.casefold() not in existing:
+            self.focus_process_list.addItem(name)
+        self.focus_process_combo.setCurrentIndex(-1)
+        self.focus_process_combo.setEditText("")
+
+    def _remove_focus_process(self):
+        for item in self.focus_process_list.selectedItems():
+            self.focus_process_list.takeItem(self.focus_process_list.row(item))
+        self._update_focus_buttons()
+
+    # ── hotkeys ──────────────────────────────────────────────────────────────
+    def _check_hotkey_conflicts(self, *_):
+        hotkeys = {
+            "Lookup": self.hotkey_combo.currentText().strip().lower(),
+            "Switch Language": self.language_hotkey_edit.hotkey().strip().lower(),
+            "Play Word Audio": self.audio_hotkey_edit.hotkey().strip().lower(),
+        }
+        if self.audio_mode_combo.currentData() != 'hotkey':
+            hotkeys.pop("Play Word Audio")
+        problems = []
+        names = list(hotkeys)
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                if hotkeys[a] and hotkeys[a] == hotkeys[b]:
+                    problems.append(f"“{a}” and “{b}” use the same keys ({hotkeys[a]}).")
+        lang = hotkeys["Switch Language"]
+        if lang and all(part in ('ctrl', 'shift', 'alt', 'windows') for part in lang.split('+')):
+            problems.append("The language hotkey is only modifier keys, so it will also fire whenever you "
+                            "use them in other shortcuts. A combination with a letter is safer.")
+        self.hotkey_conflict_label.setText("\n".join(problems))
+        self.hotkey_conflict_label.setVisible(bool(problems))
 
     def _update_glens_state(self, current_provider):
         """Grays out Google Lens options if another provider is selected."""
@@ -872,7 +946,8 @@ class SettingsDialog(QDialog):
         config.auto_scan_mode_lookups_without_hotkey = self.auto_scan_no_hotkey_check.isChecked()
         config.auto_scan_on_mouse_move = self.auto_scan_mouse_move_check.isChecked()
         config.focus_scan_only = self.focus_scan_check.isChecked()
-        config.focus_scan_process = self._selected_focus_process()
+        self._add_focus_process()  # include a program that was typed but not added yet
+        config.focus_scan_processes = self._focus_processes()
 
         if IS_WINDOWS:
             config.magpie_compatibility = self.magpie_check.isChecked()
@@ -898,7 +973,8 @@ class SettingsDialog(QDialog):
         config.language = new_language
 
         config.audio_mode = self.audio_mode_combo.currentData()
-        config.audio_hotkey = self.audio_hotkey_combo.currentText().strip().lower() or 'ctrl'
+        config.audio_hotkey = self.audio_hotkey_edit.hotkey().strip().lower() or 'ctrl'
+        config.language_hotkey = self.language_hotkey_edit.hotkey().strip().lower()
         self._apply_audio_values()
         if config.audio_mode != 'off' and config.audio_source in ('kokoro', 'jpod101') \
                 and kokoro.model_ready(self._effective_model_dir()):

@@ -66,20 +66,23 @@ def get_foreground_process_name() -> Optional[str]:
     return _process_name_from_pid(pid.value)
 
 
-def is_target_program_focused(target_process: str) -> bool:
-    """Return True when the foreground window belongs to target_process.
+def is_target_program_focused(target_processes) -> bool:
+    """Return True when the foreground window belongs to one of target_processes.
 
-    Empty targets are treated as unrestricted so a stale/partial config cannot accidentally
-    disable scanning completely.
+    Accepts a list of executable names, or a single string ('|' separates several).
+    An empty target list is treated as unrestricted so a stale/partial config cannot
+    accidentally disable scanning completely.
     """
-    target = (target_process or "").strip()
-    if not target:
+    if isinstance(target_processes, str):
+        target_processes = target_processes.split("|")
+    targets = {t.strip().casefold() for t in (target_processes or ()) if t and t.strip()}
+    if not targets:
         return True
     if not IS_WINDOWS:
         return True
 
     foreground = get_foreground_process_name()
-    return bool(foreground and foreground.casefold() == target.casefold())
+    return bool(foreground and foreground.casefold() in targets)
 
 
 def list_visible_applications() -> List[Tuple[str, str]]:

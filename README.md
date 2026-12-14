@@ -149,7 +149,7 @@ meikipop build-dict
 
 ## languages & dictionaries
 
-meikipop can look up **japanese** or **simplified chinese**. switch between them under *settings → language & dictionaries* or from the tray icon's *language* menu. japanese uses the bundled jmdict+kanjidic dictionary; chinese needs a yomitan dictionary you import yourself (e.g. a cc-cedict yomitan zip). for chinese, google lens ocr is recommended, since meikiocr is trained on japanese.
+meikipop can look up **japanese** or **simplified chinese**. switch between them under *settings → language & dictionaries*, from the tray icon's *language* menu, or with the language hotkey (default `ctrl+alt+l` on windows; change it under *settings → hotkeys*). japanese uses the bundled jmdict+kanjidic dictionary; chinese needs a yomitan dictionary you import yourself (e.g. a cc-cedict yomitan zip). for chinese, google lens ocr is recommended, since meikiocr is trained on japanese.
 
 the *language & dictionaries* tab lets you import yomitan `.zip` files, enable/disable, reorder and remove them. each import is stored as its own dictionary and **never overwrites the default dictionary**. if an older version of meikipop did overwrite it, use *re-download default*.
 

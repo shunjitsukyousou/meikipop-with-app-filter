@@ -15,6 +15,8 @@ from meikipop.utils.paths import paths
 class TrayIcon(QSystemTrayIcon):
     # emitted from the dictionary reload thread: (success, loaded dictionary titles)
     dictionaries_reloaded = pyqtSignal(bool, list)
+    # emitted from the input thread when the language hotkey is pressed
+    language_hotkey_pressed = pyqtSignal()
 
     def __init__(self, screen_manager, ocr_processor: OcrProcessor, popup_window, input_loop, lookup, parent=None):
         # Resolve icon paths using
@@ -57,6 +59,12 @@ class TrayIcon(QSystemTrayIcon):
             action.setChecked(key == config.language)
             self.language_action_group.addAction(action)
         self.dictionaries_reloaded.connect(self._on_dictionaries_reloaded)
+        language_menu.addSeparator()
+        self.switch_language_action = language_menu.addAction("Switch to Next Language")
+        self.switch_language_action.triggered.connect(self.cycle_language)
+        self._update_language_hotkey_hint()
+        self.language_hotkey_pressed.connect(self.cycle_language)
+        self.input_loop.on_language_hotkey = self.language_hotkey_pressed.emit
 
         # Word Audio
         audio_menu = self.menu.addMenu("Word Audio")
@@ -201,13 +209,28 @@ class TrayIcon(QSystemTrayIcon):
             self.ocr_processor.switch_provider(provider_name)
 
     def _on_language_selected(self, action: QAction):
-        language = action.data()
-        if language == config.language:
+        self.switch_language(action.data())
+
+    def switch_language(self, language: str):
+        if language == config.language or language not in LANGUAGES:
             return
         config.language = language
         config.save()
+        for action in self.language_action_group.actions():
+            action.setChecked(action.data() == language)
         self.popup_window.reapply_settings()  # popup font is per language
         self.reload_dictionaries()
+
+    def cycle_language(self):
+        """Switch to the next language (Japanese <-> Chinese)."""
+        keys = list(LANGUAGES)
+        idx = keys.index(config.language) if config.language in keys else -1
+        self.switch_language(keys[(idx + 1) % len(keys)])
+
+    def _update_language_hotkey_hint(self):
+        hotkey = (config.language_hotkey or '').strip()
+        self.switch_language_action.setText(
+            "Switch to Next Language" + (f"\t{hotkey}" if hotkey else ""))
 
     def _on_audio_mode_selected(self, action: QAction):
         mode = action.data()
@@ -237,6 +260,7 @@ class TrayIcon(QSystemTrayIcon):
 
     def reapply_settings(self):
         """Updates the tray menu's checkmarks to reflect the current config."""
+        self._update_language_hotkey_hint()
         for action in self.language_action_group.actions():
             if action.data() == config.language:
                 action.setChecked(True)

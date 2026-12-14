@@ -52,6 +52,7 @@ class Config:
             'magpie_compatibility': True,
             'audio_mode': 'auto',
             'audio_hotkey': 'ctrl',
+            'language_hotkey': 'ctrl+alt+l' if IS_WINDOWS else '',
             'audio_source': 'kokoro',
             'audio_volume': 100,
             'kokoro_model_dir': '',
@@ -124,6 +125,24 @@ class Config:
             logger.info(f"Configuration loaded from '{CONFIG_PATH}'.")
         else:
             logger.info(f"No configuration found at '{CONFIG_PATH}'. A new one will be created with default values.")
+
+    # Target programs are stored in one ini value separated by '|' (a character
+    # Windows file names can't contain). A single old-style value still works.
+    PROCESS_SEPARATOR = '|'
+
+    @property
+    def focus_scan_processes(self) -> list:
+        return [p.strip() for p in (self.focus_scan_process or '').split(self.PROCESS_SEPARATOR) if p.strip()]
+
+    @focus_scan_processes.setter
+    def focus_scan_processes(self, processes):
+        seen, unique = set(), []
+        for p in processes:
+            p = (p or '').strip()
+            if p and p.casefold() not in seen:
+                seen.add(p.casefold())
+                unique.append(p)
+        self.focus_scan_process = self.PROCESS_SEPARATOR.join(unique)
 
     @property
     def active_font_family(self) -> str:

@@ -151,6 +151,10 @@ class InputLoop(threading.Thread):
 
         self.started_auto_mode = False
         self.audio_keyboard_controller = self._make_controller(config.audio_hotkey)
+        self.language_keyboard_controller = self._make_controller(config.language_hotkey)
+        # Called from this thread when the language hotkey is pressed (the tray hooks it up)
+        self.on_language_hotkey = None
+        self._language_hotkey_was_pressed = False
 
     @staticmethod
     def _make_controller(hotkey_str):
@@ -169,6 +173,20 @@ class InputLoop(threading.Thread):
                          f"Use shift/ctrl/alt combinations.")
             return None
 
+    def _poll_language_hotkey(self):
+        controller = self.language_keyboard_controller
+        if controller is None:
+            return
+        try:
+            pressed = controller.is_hotkey_pressed()
+        except Exception:
+            pressed = False
+        if pressed and not self._language_hotkey_was_pressed:
+            logger.info(f"Input: Language hotkey '{config.language_hotkey}' pressed.")
+            if self.on_language_hotkey:
+                self.on_language_hotkey()
+        self._language_hotkey_was_pressed = pressed
+
     def is_audio_hotkey_pressed(self) -> bool:
         controller = self.audio_keyboard_controller
         if controller is None:
@@ -184,6 +202,10 @@ class InputLoop(threading.Thread):
         hotkey_was_pressed = False
 
         while self.shared_state.running:
+            try:
+                self._poll_language_hotkey()  # works while paused too
+            except Exception:
+                logger.exception("Language hotkey check failed.")
             if not config.is_enabled:
                 time.sleep(0.1)
                 continue
@@ -211,7 +233,7 @@ class InputLoop(threading.Thread):
                 # trigger hit_scans + lookups only while the configured target app has focus
                 if current_mouse_pos != last_mouse_pos:
                     focus_allowed = (not config.focus_scan_only or
-                                     is_target_program_focused(config.focus_scan_process))
+                                     is_target_program_focused(config.focus_scan_processes))
                     if focus_allowed:
                         self.shared_state.hit_scan_queue.trigger()
                     else:
@@ -231,7 +253,7 @@ class InputLoop(threading.Thread):
         logger.debug("Input thread stopped.")
 
     def is_virtual_hotkey_down(self):
-        if config.focus_scan_only and not is_target_program_focused(config.focus_scan_process):
+        if config.focus_scan_only and not is_target_program_focused(config.focus_scan_processes):
             return False
         return self.keyboard_controller.is_hotkey_pressed() or (
                 config.auto_scan_mode and config.auto_scan_mode_lookups_without_hotkey)
@@ -246,6 +268,7 @@ class InputLoop(threading.Thread):
         else: # IS_WINDOWS
             self.keyboard_controller = WindowsKeyboardController(self.hotkey_str)
         self.audio_keyboard_controller = self._make_controller(config.audio_hotkey)
+        self.language_keyboard_controller = self._make_controller(config.language_hotkey)
 
     @staticmethod
     def get_mouse_pos():

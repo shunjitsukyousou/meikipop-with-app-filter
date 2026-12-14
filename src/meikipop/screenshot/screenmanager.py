@@ -54,8 +54,8 @@ class ScreenManager(threading.Thread):
 
                 # Optional Windows foreground-app filter. Check this before taking any screenshot
                 # so OCR and screen capture stay idle while another application has focus.
-                if config.focus_scan_only and not is_target_program_focused(config.focus_scan_process):
-                    logger.debug("Foreground app is not '%s'; skipping screenshot.", config.focus_scan_process)
+                if config.focus_scan_only and not is_target_program_focused(config.focus_scan_processes):
+                    logger.debug("Foreground app is not one of %s; skipping screenshot.", config.focus_scan_processes)
                     if config.auto_scan_mode:
                         time.sleep(0.25)
                         self.shared_state.screenshot_trigger_event.set()

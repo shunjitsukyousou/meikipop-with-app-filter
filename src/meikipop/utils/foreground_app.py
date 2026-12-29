@@ -3,6 +3,7 @@ import logging
 import os
 import sys
 from ctypes import wintypes
+from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -32,9 +33,73 @@ if IS_WINDOWS:
     kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
+    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    psapi.EnumProcesses.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    psapi.EnumProcesses.restype = wintypes.BOOL
 
 
-def _process_name_from_pid(pid: int) -> Optional[str]:
+@dataclass(frozen=True)
+class ForegroundWindow:
+    hwnd: int
+    pid: int
+    path: str  # full path of the program
+
+    @property
+    def name(self) -> str:
+        return os.path.basename(self.path)
+
+
+def get_foreground_window() -> Optional[ForegroundWindow]:
+    """The focused window with its program, or None (also on other systems than Windows)."""
+    if not IS_WINDOWS:
+        return None
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    path = _process_path_from_pid(pid.value)
+    return ForegroundWindow(hwnd, pid.value, path) if path else None
+
+
+def get_client_rect(hwnd: int) -> Optional[Tuple[int, int, int, int]]:
+    """Left, top, width and height of the inside of a window, in pixels of the screen."""
+    if not IS_WINDOWS or user32.IsIconic(hwnd):
+        return None
+    rect, corner = wintypes.RECT(), wintypes.POINT(0, 0)
+    if not user32.GetClientRect(hwnd, ctypes.byref(rect)) or not user32.ClientToScreen(hwnd, ctypes.byref(corner)):
+        return None
+    if rect.right <= 0 or rect.bottom <= 0:
+        return None
+    return corner.x, corner.y, rect.right, rect.bottom
+
+
+def list_process_ids(path: str) -> List[int]:
+    """The running processes of the program at `path`."""
+    if not IS_WINDOWS:
+        return []
+    size = 4096
+    while True:
+        ids, used = (wintypes.DWORD * size)(), wintypes.DWORD()
+        if not psapi.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(used)):
+            return []
+        if used.value < ctypes.sizeof(ids):
+            break
+        size *= 2
+    wanted = os.path.normcase(path)
+    found = []
+    for pid in ids[:used.value // ctypes.sizeof(wintypes.DWORD)]:
+        process_path = _process_path_from_pid(pid)
+        if process_path and os.path.normcase(process_path) == wanted:
+            found.append(pid)
+    return found
+
+
+def _process_path_from_pid(pid: int) -> Optional[str]:
     if not IS_WINDOWS or pid <= 0:
         return None
 
@@ -47,9 +112,14 @@ def _process_name_from_pid(pid: int) -> Optional[str]:
         buffer = ctypes.create_unicode_buffer(size.value)
         if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
             return None
-        return os.path.basename(buffer.value)
+        return buffer.value
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _process_name_from_pid(pid: int) -> Optional[str]:
+    path = _process_path_from_pid(pid)
+    return os.path.basename(path) if path else None
 
 
 def get_foreground_process_name() -> Optional[str]:

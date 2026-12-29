@@ -143,9 +143,9 @@ class Lookup(threading.Thread):
                     continue
                 self.last_hit_result = hit_result
 
-                lookup_text = self.prepare_lookup_text(self.last_hit_result) if self.last_hit_result else ""
-                lookup_result = self.lookup(self.last_hit_result) if self.last_hit_result else None
-                self.popup_window.set_latest_data(lookup_result, lookup_text)
+                lookup_text = self.prepare_lookup_text(hit_result.text) if hit_result else ""
+                lookup_result = self.lookup(hit_result.text) if hit_result else None
+                self.popup_window.set_latest_data(lookup_result, lookup_text, hit_result)
             except:
                 logger.exception("An unexpected error occurred in the lookup loop. Continuing...")
         logger.debug("Lookup thread stopped.")

@@ -8,6 +8,9 @@ from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QApplication
 from meikipop.config.config import APP_NAME, config, IS_WINDOWS, LANGUAGES
 from meikipop.gui.settings_dialog import SettingsDialog
 from meikipop.gui.audio import AUDIO_MODES
+from meikipop.gui.hook_picker import HookPicker
+from meikipop.gui.region_selector import RegionSelector
+from meikipop.hook.games import OCR_ONLY
 from meikipop.ocr.ocr import OcrProcessor
 from meikipop.utils.paths import paths
 
@@ -17,8 +20,11 @@ class TrayIcon(QSystemTrayIcon):
     dictionaries_reloaded = pyqtSignal(bool, list)
     # emitted from the input thread when the language hotkey is pressed
     language_hotkey_pressed = pyqtSignal()
+    # emitted from the threads of the hook manager: text, is a warning
+    hook_message = pyqtSignal(str, bool)
 
-    def __init__(self, screen_manager, ocr_processor: OcrProcessor, popup_window, input_loop, lookup, parent=None):
+    def __init__(self, screen_manager, ocr_processor: OcrProcessor, popup_window, input_loop, lookup, reading,
+                 parent=None):
         # Resolve icon paths using
         icon_path = paths.get_resource_path('icon.ico')
         icon_inactive_path = paths.get_resource_path('icon.inactive.ico')
@@ -40,6 +46,8 @@ class TrayIcon(QSystemTrayIcon):
         self.popup_window = popup_window
         self.input_loop = input_loop
         self.lookup = lookup
+        self.reading = reading
+        self.hook_picker = None
         self.scan_area_actions = []
 
         self.menu = QMenu()
@@ -77,6 +85,9 @@ class TrayIcon(QSystemTrayIcon):
             action.setData(key)
             action.setChecked(key == config.audio_mode)
             self.audio_action_group.addAction(action)
+
+        if IS_WINDOWS:
+            self._add_game_menu()
 
         self.menu.addSeparator()
 
@@ -150,6 +161,83 @@ class TrayIcon(QSystemTrayIcon):
 
         self.show()
 
+    # ── games ────────────────────────────────────────────────────────────────
+    def _add_game_menu(self):
+        hook = self.reading.hook
+        self.game_menu = self.menu.addMenu("Game")
+        self.game_status_action = self.game_menu.addAction("")
+        self.game_status_action.setEnabled(False)
+        self.game_count_action = self.game_menu.addAction("")
+        self.game_count_action.setEnabled(False)
+        self.game_menu.addSeparator()
+        self.hook_action = self.game_menu.addAction("")
+        self.hook_action.triggered.connect(hook.hook_focused)
+        self.wrong_text_action = self.game_menu.addAction("Wrong Text?…")
+        self.wrong_text_action.triggered.connect(self.show_hook_picker)
+        self.forget_action = self.game_menu.addAction("Forget This Game's Text")
+        self.forget_action.triggered.connect(lambda: hook.forget(hook.current_path()))
+        self.ocr_only_action = self.game_menu.addAction("OCR Only (for anti-cheat games)")
+        self.ocr_only_action.setCheckable(True)
+        self.ocr_only_action.triggered.connect(self._toggle_ocr_only)
+        self.game_menu.addSeparator()
+        self.draw_box_action = self.game_menu.addAction("Draw Text Box…")
+        self.draw_box_action.setToolTip("For the character counter in games without a hook")
+        self.draw_box_action.triggered.connect(self.draw_text_box)
+        self.menu.aboutToShow.connect(self._update_game_menu)
+        self._update_game_menu()
+
+        self.hook_message.connect(lambda text, is_warning: self.showMessage(
+            APP_NAME, text, QSystemTrayIcon.MessageIcon.Warning if is_warning
+            else QSystemTrayIcon.MessageIcon.Information, 5000))
+        hook.on_message = self.hook_message.emit
+        self.input_loop.on_hook_hotkey = hook.hook_focused
+
+    def _update_game_menu(self):
+        hook, window = self.reading.hook, self.reading.hook.last_game_window
+        path = window.path if window else None
+        game = self.reading.games.get(path)
+        self.game_status_action.setText(hook.status(path))
+        count = self.reading.counts.today(path) if path else 0
+        self.game_count_action.setText(f"{count:,} characters today")
+        hotkey = f"\t{config.hook_hotkey}" if config.hook_hotkey else ""
+        self.hook_action.setText((f"Hook {window.name}" if window else "Hook Focused Game") + hotkey)
+        self.hook_action.setEnabled(window is not None)
+        hooked = hook.current_path()
+        self.wrong_text_action.setEnabled(hooked is not None)
+        self.forget_action.setEnabled(hooked is not None)
+        self.ocr_only_action.setEnabled(window is not None)
+        self.ocr_only_action.setChecked(bool(game and game.mode == OCR_ONLY))
+        self.draw_box_action.setEnabled(window is not None)
+
+    def show_hook_picker(self):
+        path = self.reading.hook.current_path()
+        if not path:
+            return
+        if self.hook_picker:
+            self.hook_picker.close()
+        self.hook_picker = HookPicker(self.reading.hook, path)
+        self.hook_picker.setWindowIcon(self.icon)
+        self.hook_picker.show()
+        self.hook_picker.activateWindow()
+
+    def _toggle_ocr_only(self, checked: bool):
+        window = self.reading.hook.last_game_window
+        if window:
+            self.reading.hook.set_ocr_only(window.path, checked)
+
+    def draw_text_box(self):
+        window = self.reading.hook.last_game_window
+        if not window:
+            return
+        rect = RegionSelector.get_region()
+        if rect is None:
+            return
+        if self.reading.set_box(window, (rect.x(), rect.y(), rect.width(), rect.height())):
+            self.hook_message.emit(f"meikipop counts the characters in this box of {window.name} "
+                                   f"when the game is not hooked.", False)
+        else:
+            self.hook_message.emit(f"The box is not over {window.name}. Draw it around the text of the game.", True)
+
     def on_tray_activated(self, reason):
         """Handles clicks on the tray icon."""
         # QSystemTrayIcon.ActivationReason.Trigger is the enum for a normal left-click.
@@ -220,6 +308,7 @@ class TrayIcon(QSystemTrayIcon):
             action.setChecked(action.data() == language)
         self.popup_window.reapply_settings()  # popup font is per language
         self.reload_dictionaries()
+        self.reading.hook.restart()  # the text encoding of old games depends on the language
 
     def cycle_language(self):
         """Switch to the next language (Japanese <-> Chinese)."""
@@ -284,7 +373,8 @@ class TrayIcon(QSystemTrayIcon):
                 break
 
     def show_settings(self):
-        settings_dialog = SettingsDialog(self.ocr_processor, self.popup_window, self.input_loop, self.lookup, self)
+        settings_dialog = SettingsDialog(self.ocr_processor, self.popup_window, self.input_loop, self.lookup, self,
+                                         self.reading)
         settings_dialog.exec()
 
     def prevent_ghost_icon_on_win(self):

@@ -1,7 +1,14 @@
 # meikipop/main.py
+import sys
+
+if len(sys.argv) > 2 and sys.argv[1] == '--hook-helper':
+    # The packaged app starts itself again as the LunaHook helper. Leave before anything heavy loads.
+    from meikipop.hook.luna_host import main as hook_helper
+
+    sys.exit(hook_helper(sys.argv[2:]))
+
 import argparse
 import signal
-import sys
 import threading
 
 from PyQt6.QtCore import qInstallMessageHandler
@@ -16,6 +23,7 @@ from meikipop.gui.prepare_dialog import prepare_dictionaries
 from meikipop.gui.tray import TrayIcon
 from meikipop.ocr.hit_scan import HitScanner
 from meikipop.ocr.ocr import OcrProcessor
+from meikipop.reading.service import ReadingService
 from meikipop.screenshot.screenmanager import ScreenManager
 from meikipop.utils.lastest_queue import LatestValueQueue
 
@@ -58,16 +66,18 @@ def run_gui():
     prepare_dictionaries(config.language)
 
     input_loop = InputLoop(shared_state)
-    popup_window = Popup(shared_state, input_loop)
+    reading = ReadingService(shared_state, grab=ScreenManager.grab,
+                             scan=lambda image: ocr_processor.scan(image))
+    popup_window = Popup(shared_state, input_loop, reading.watcher)
 
     screen_manager = ScreenManager(shared_state, input_loop)  # trigger region selection
     lookup = Lookup(shared_state, popup_window)  # load dictionary
 
-    ocr_processor = OcrProcessor(shared_state, screen_manager)
-    hit_scanner = HitScanner(shared_state, input_loop, screen_manager)
-    tray_icon = TrayIcon(screen_manager, ocr_processor, popup_window, input_loop, lookup)
+    ocr_processor = OcrProcessor(shared_state, screen_manager, on_result=reading.on_ocr)
+    hit_scanner = HitScanner(shared_state, input_loop, screen_manager, reading.hook.resolve)
+    tray_icon = TrayIcon(screen_manager, ocr_processor, popup_window, input_loop, lookup, reading)
 
-    for t in [lookup, hit_scanner, ocr_processor, screen_manager, input_loop]:
+    for t in [lookup, hit_scanner, ocr_processor, screen_manager, input_loop, reading]:
         t.start()
 
     ready_message = f"""
@@ -89,6 +99,7 @@ def run_gui():
     exit_code = app.exec()
 
     shared_state.running = False
+    reading.stop()
     shared_state.screenshot_trigger_event.set()
     shared_state.ocr_queue.put(None)
     shared_state.hit_scan_queue.trigger()

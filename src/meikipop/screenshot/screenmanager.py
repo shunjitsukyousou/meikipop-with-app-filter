@@ -103,6 +103,14 @@ class ScreenManager(threading.Thread):
             sct_img = sct.grab(self.monitor)
             return sct_img
 
+    @staticmethod
+    def grab(rect):
+        """A picture of a part of the screen: (left, top, width, height) in pixels."""
+        left, top, width, height = rect
+        with mss.mss() as sct:
+            shot = sct.grab({"left": left, "top": top, "width": width, "height": height})
+        return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+
     def set_scan_region(self):
         scan_rect = RegionSelector.get_region()
         if scan_rect:

@@ -155,6 +155,10 @@ class InputLoop(threading.Thread):
         # Called from this thread when the language hotkey is pressed (the tray hooks it up)
         self.on_language_hotkey = None
         self._language_hotkey_was_pressed = False
+        self.hook_keyboard_controller = self._make_controller(config.hook_hotkey)
+        # Called from this thread when the hook hotkey is pressed
+        self.on_hook_hotkey = None
+        self._hook_hotkey_was_pressed = False
 
     @staticmethod
     def _make_controller(hotkey_str):
@@ -187,6 +191,16 @@ class InputLoop(threading.Thread):
                 self.on_language_hotkey()
         self._language_hotkey_was_pressed = pressed
 
+    def _poll_hook_hotkey(self):
+        controller = self.hook_keyboard_controller
+        if controller is None:
+            return
+        pressed = controller.is_hotkey_pressed()
+        if pressed and not self._hook_hotkey_was_pressed and self.on_hook_hotkey:
+            logger.info(f"Input: Hook hotkey '{config.hook_hotkey}' pressed.")
+            self.on_hook_hotkey()
+        self._hook_hotkey_was_pressed = pressed
+
     def is_audio_hotkey_pressed(self) -> bool:
         controller = self.audio_keyboard_controller
         if controller is None:
@@ -204,8 +218,9 @@ class InputLoop(threading.Thread):
         while self.shared_state.running:
             try:
                 self._poll_language_hotkey()  # works while paused too
+                self._poll_hook_hotkey()
             except Exception:
-                logger.exception("Language hotkey check failed.")
+                logger.exception("Hotkey check failed.")
             if not config.is_enabled:
                 time.sleep(0.1)
                 continue
@@ -269,6 +284,7 @@ class InputLoop(threading.Thread):
             self.keyboard_controller = WindowsKeyboardController(self.hotkey_str)
         self.audio_keyboard_controller = self._make_controller(config.audio_hotkey)
         self.language_keyboard_controller = self._make_controller(config.language_hotkey)
+        self.hook_keyboard_controller = self._make_controller(config.hook_hotkey)
 
     @staticmethod
     def get_mouse_pos():

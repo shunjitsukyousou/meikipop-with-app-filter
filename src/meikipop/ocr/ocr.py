@@ -15,11 +15,14 @@ from meikipop.ocr.providers.glensv2 import GoogleLensOcrV2
 logger = logging.getLogger(__name__)  # Get the logger
 
 class OcrProcessor(threading.Thread):
-    def __init__(self, shared_state, screen_manager):
+    def __init__(self, shared_state, screen_manager, on_result=None):
         super().__init__(daemon=True, name="OcrProcessor")
         self.shared_state = shared_state
         self.screen_manager = screen_manager
         self.ocr_backend: Optional[OcrProvider] = None
+        # The scan loop and the text box of the character counter share one backend
+        self.scan_lock = threading.Lock()
+        self.on_result = on_result or (lambda paragraphs: None)
 
         self.available_providers = self._discover_providers()
         if not self.available_providers:
@@ -38,18 +41,23 @@ class OcrProcessor(threading.Thread):
                 logger.debug("OCR: Triggered!")
 
                 start_time = time.perf_counter()
-                ocr_result = self.ocr_backend.scan(screenshot)
+                ocr_result = self.scan(screenshot)
                 logger.info(
                     f"{self.ocr_backend.NAME} found {len(ocr_result) if ocr_result else 0} paragraphs in {(time.perf_counter() - start_time):.3f}s.")
                 # todo keep last ocr result?
 
                 self.shared_state.hit_scan_queue.put(ocr_result)
+                self.on_result(ocr_result)
             except:
                 logger.exception("An unexpected error occurred in the ocr loop. Continuing...")
             finally:
                 if config.auto_scan_mode:
                     self.shared_state.screenshot_trigger_event.set()
         logger.debug("OCR thread stopped.")
+
+    def scan(self, image):
+        with self.scan_lock:
+            return self.ocr_backend.scan(image)
 
     # todo combine methods?
     def switch_provider(self, provider_name: str):

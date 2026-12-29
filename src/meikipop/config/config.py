@@ -59,7 +59,14 @@ class Config:
             'kokoro_voice_chinese': 'zf_xiaoxiao',
             'kokoro_speed': 1.0,
             'tts_voice_japanese': '',
-            'tts_voice_chinese': ''
+            'tts_voice_chinese': '',
+            'text_hook': True,
+            'lunahook_dir': '',
+            'hook_hotkey': 'ctrl+alt+h' if IS_WINDOWS else '',
+            'count_characters': True,
+            'tracker_sync': False,
+            'tracker_url': 'http://127.0.0.1:3000',
+            'frequent_words': False
         },
         'Theme': {
             'theme_name': 'Nazeka',

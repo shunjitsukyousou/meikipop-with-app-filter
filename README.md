@@ -162,6 +162,24 @@ the *language & dictionaries* tab lets you import yomitan `.zip` files, enable/d
 
 click *recommended…* there to download dictionaries that work well with meikipop: kotonohate words and kanji, bee's ultimate grammar dictionary, the jiten frequency list and cc-cedict (chinese). each file is checked before the import. frequency dictionaries also sort the results, and kanji dictionaries replace the meanings in the kanji entry. while kotonohate words is enabled, the default dictionary keeps only the entries that kotonohate does not have. without kotonohate, meikipop downloads the complete one again.
 
+## reading text from games (windows)
+
+meikipop can look up the exact text of a game with [LunaHook](https://github.com/HIllya51/LunaTranslator) (gpl-3.0). ocr still finds the word under your mouse, and is used whenever no hooked text fits.
+
+1. *settings → games → download* gets one fixed luna translator release, checks its sha-256 and keeps only the hook files. *choose folder* uses a luna translator 12 that you already have.
+2. start a game and press `ctrl+alt+h` (or tray → *game → hook*). read two lines with the mouse over the text, and meikipop finds the right text by itself. from then on it hooks the game when it starts.
+3. wrong text? tray → *game → wrong text?* shows everything the game sends and lets you choose.
+
+hooking puts a dll into the game. **never do this with online games that have anti-cheat**: set them to *ocr only*. meikipop refuses the ones it recognizes, but it does not know all of them. the hook runs in its own process, so a crash there does not close meikipop.
+
+**character counter:** counts the kana and kanji that you read in these games, without repeated, backlog and skipped lines. for games without a hook, draw a box around the text once (tray → *game → draw text box*).
+
+**nihongotracker:** *settings → games → send to nihongotracker* adds the characters and the number of lookups to the open play session on the same computer. a word counts once per line, when its popup stays open for half a second. the words are never sent, and a log is never created.
+
+## frequent words
+
+*settings → frequent words* can remember the words you look up, with the number of days and the last sentence. it is off by default and stays on your computer.
+
 ## word audio
 
 meikipop can say the word in the popup out loud. under *settings → audio* (or the tray's *word audio* menu) choose **automatic** (plays when the popup settles on a word), **only with audio hotkey**, or **off**.

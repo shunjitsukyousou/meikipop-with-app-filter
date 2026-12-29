@@ -11,12 +11,14 @@ from PyQt6.QtWidgets import (QFileDialog, QMessageBox, QProgressDialog, QWidget,
 from meikipop.dictionary.lookup import Lookup
 from meikipop.config.config import config, APP_NAME, IS_WINDOWS, LANGUAGES
 from meikipop.gui.dictionary_manager import DictionaryManagerWidget
+from meikipop.gui.games_tab import GamesTab
 from meikipop.gui.hotkey_edit import HotkeyEdit
 from meikipop.gui.audio import (AUDIO_MODES, AUDIO_SOURCES, voice_config_key, DEFAULT_KOKORO_PARENT)
 from meikipop.tts import kokoro
 from meikipop.dictionary.lookup import DictionaryEntry
 from meikipop.gui.input import InputLoop
 from meikipop.gui.popup import Popup
+from meikipop.gui.words_tab import WordsTab
 from meikipop.ocr.ocr import OcrProcessor
 from meikipop.utils.foreground_app import list_visible_applications
 
@@ -53,17 +55,18 @@ class _DownloadRelay(QObject):
 
 class SettingsDialog(QDialog):
     def __init__(self, ocr_processor: OcrProcessor, popup_window: Popup, input_loop: InputLoop, lookup: Lookup,
-                 tray_icon, parent=None):
+                 tray_icon, reading, parent=None):
         super().__init__(parent)
         self.ocr_processor = ocr_processor
         self.popup_window = popup_window
         self.input_loop = input_loop
         self.tray_icon = tray_icon
         self.lookup = lookup
+        self.reading = reading
 
         self.setWindowTitle(f"{APP_NAME} Settings")
         self.setWindowIcon(QIcon("icon.ico"))
-        self.setMinimumWidth(660)
+        self.setMinimumWidth(860)  # shows all tabs
 
         # Keep track of all form layouts to unify their spacing later
         self.form_layouts = []
@@ -542,6 +545,13 @@ class SettingsDialog(QDialog):
         self.audio_hotkey_edit.changed.connect(self._check_hotkey_conflicts)
         hotkey_layout.addRow(self.audio_hotkey_label, self.audio_hotkey_edit)
 
+        self.hook_hotkey_edit = HotkeyEdit(config.hook_hotkey, allow_keys=IS_WINDOWS)
+        self.hook_hotkey_edit.setToolTip("Reads the text of the focused game with LunaHook. "
+                                         "Set it up under Games first.")
+        self.hook_hotkey_edit.changed.connect(self._check_hotkey_conflicts)
+        if IS_WINDOWS:
+            hotkey_layout.addRow("Hook Focused Game:", self.hook_hotkey_edit)
+
         hotkey_group.setLayout(hotkey_layout)
         self.tab_hotkeys_layout.addWidget(hotkey_group)
         hint = QLabel("Click a field and press the key combination. Esc cancels, ✕ disables the hotkey."
@@ -556,10 +566,15 @@ class SettingsDialog(QDialog):
         self.tab_hotkeys_layout.addStretch()
         self._check_hotkey_conflicts()
 
+        self.tab_games = GamesTab(reading, self.form_layouts)
+        self.tab_words = WordsTab(reading.words, config.language)
+
         # Add tabs to main layout
         self.tabs.addTab(self.tab_general, "General")
         self.tabs.addTab(self.tab_hotkeys, "Hotkeys")
         self.tabs.addTab(self.tab_dicts, "Language && Dictionaries")
+        self.tabs.addTab(self.tab_games, "Games")
+        self.tabs.addTab(self.tab_words, "Frequent Words")
         self.tabs.addTab(self.tab_audio, "Audio")
         self.tabs.addTab(self.tab_content, "Popup Content")
         self.tabs.addTab(self.tab_appearance, "Popup Appearance")
@@ -642,6 +657,7 @@ class SettingsDialog(QDialog):
         self._pending_fonts[self._font_language] = self.font_family_combo.currentFont().family()
         self._load_font_for_language(language)
         self.dict_manager.set_language(language)
+        self.tab_words.set_language(language)
         self._update_language_texts()
         self._refresh_voice_combo()
 
@@ -816,6 +832,8 @@ class SettingsDialog(QDialog):
     def _on_finished(self, _result):
         if self._dicts_changed or self._language_changed:
             self.tray_icon.reload_dictionaries()
+        if self._language_changed:
+            self.reading.hook.restart()  # the text encoding of old games depends on the language
 
     def _update_auto_scan_state(self, is_checked):
         """Grays out auto scan options if the main toggle is off."""
@@ -875,6 +893,7 @@ class SettingsDialog(QDialog):
             "Lookup": self.hotkey_combo.currentText().strip().lower(),
             "Switch Language": self.language_hotkey_edit.hotkey().strip().lower(),
             "Play Word Audio": self.audio_hotkey_edit.hotkey().strip().lower(),
+            "Hook Focused Game": self.hook_hotkey_edit.hotkey().strip().lower(),
         }
         if self.audio_mode_combo.currentData() != 'hotkey':
             hotkeys.pop("Play Word Audio")
@@ -884,10 +903,10 @@ class SettingsDialog(QDialog):
             for b in names[i + 1:]:
                 if hotkeys[a] and hotkeys[a] == hotkeys[b]:
                     problems.append(f"“{a}” and “{b}” use the same keys ({hotkeys[a]}).")
-        lang = hotkeys["Switch Language"]
-        if lang and all(part in ('ctrl', 'shift', 'alt', 'windows') for part in lang.split('+')):
-            problems.append("The language hotkey is only modifier keys, so it will also fire whenever you "
-                            "use them in other shortcuts. A combination with a letter is safer.")
+        for name in ("Switch Language", "Hook Focused Game"):
+            if hotkeys[name] and all(part in ('ctrl', 'shift', 'alt', 'windows') for part in hotkeys[name].split('+')):
+                problems.append(f"“{name}” is only modifier keys, so it will also fire whenever you use them in "
+                                f"other shortcuts. A combination with a letter is safer.")
         self.hotkey_conflict_label.setText("\n".join(problems))
         self.hotkey_conflict_label.setVisible(bool(problems))
 
@@ -931,6 +950,11 @@ class SettingsDialog(QDialog):
             self._mark_as_custom()
 
     def save_and_accept(self):
+        problem = self.tab_games.problem()
+        if problem:
+            self.tabs.setCurrentWidget(self.tab_games)
+            QMessageBox.warning(self, "NihongoTracker", problem)
+            return
         # Update OCR Provider
         selected_provider = self.ocr_provider_combo.currentText()
         if selected_provider != config.ocr_provider:
@@ -975,6 +999,9 @@ class SettingsDialog(QDialog):
         config.audio_mode = self.audio_mode_combo.currentData()
         config.audio_hotkey = self.audio_hotkey_edit.hotkey().strip().lower() or 'ctrl'
         config.language_hotkey = self.language_hotkey_edit.hotkey().strip().lower()
+        config.hook_hotkey = self.hook_hotkey_edit.hotkey().strip().lower()
+        self.tab_games.save()
+        self.tab_words.save()
         self._apply_audio_values()
         if config.audio_mode != 'off' and config.audio_source in ('kokoro', 'jpod101') \
                 and kokoro.model_ready(self._effective_model_dir()):

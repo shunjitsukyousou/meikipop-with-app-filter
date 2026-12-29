@@ -4,18 +4,21 @@ import threading
 from typing import List
 
 from meikipop.gui.magpie_manager import magpie_manager
+from meikipop.ocr.hit import Hit
 from meikipop.ocr.interface import Paragraph
 
 logger = logging.getLogger(__name__)  # Get the logger
 
 
 class HitScanner(threading.Thread):
-    def __init__(self, shared_state, input_loop, screen_manager):
+    def __init__(self, shared_state, input_loop, screen_manager, resolve_hooked=None):
         super().__init__(daemon=True, name="HitScanner")
         self.shared_state = shared_state
         self.input_loop = input_loop
         self.screen_manager = screen_manager
         self.last_ocr_result = None
+        # (OCR text, index) -> the same place in the hooked line of the game, or None
+        self.resolve_hooked = resolve_hooked or (lambda text, index: None)
 
     def run(self):
         logger.debug("HitScanner thread started.")
@@ -60,8 +63,6 @@ class HitScanner(threading.Thread):
             px, py = point
             return (left <= px <= right) and (top <= py <= bottom)
 
-        hit_scan_result = None
-        lookup_string = None
         for para in paragraphs:
             if not is_in_box((norm_x, norm_y), para.box):
                 continue
@@ -107,17 +108,8 @@ class HitScanner(threading.Thread):
             if final_char_index >= len(full_text):
                 continue
 
-            character = full_text[final_char_index]
-            lookup_string = full_text[final_char_index:]
-            hit_scan_result = (full_text, final_char_index, character,
-                               lookup_string)  # this may be interesting for debugging, but only lookup_string is really relevant
-            break
+            # The hook has the exact text. OCR is the fallback when no hooked line fits.
+            hooked = self.resolve_hooked(full_text, final_char_index)
+            return Hit(*hooked) if hooked else Hit(full_text, final_char_index)
 
-        if hit_scan_result:
-            text, char_pos, char, lookup_string = hit_scan_result
-        #    truncated_text = (text[:40] + '...') if len(text) > 40 else text
-        #     config.user_log(f"  -> Looking up '{char}' at pos {char_pos} in text: \"{truncated_text}\"")
-        # else:
-        #     config.user_log("hit scan unsuccessful")
-
-        return lookup_string
+        return None

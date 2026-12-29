@@ -24,8 +24,10 @@ logger = logging.getLogger(__name__)
 
 
 class Popup(QWidget):
-    def __init__(self, shared_state, input_loop):
+    def __init__(self, shared_state, input_loop, watcher=None):
         super().__init__()
+        self.watcher = watcher  # counts lookups (reading/lookups.py)
+        self._latest_hit = None
         self._latest_data = None
         self._latest_text = ""
         self._last_latest_data = None
@@ -156,8 +158,9 @@ class Popup(QWidget):
 
         return best_fit if best_fit > 0 else 50
 
-    def set_latest_data(self, data, text: str = ""):
+    def set_latest_data(self, data, text: str = "", hit=None):
         with self._data_lock:
+            self._latest_hit = hit
             self._latest_data = data
             self._latest_text = text
 
@@ -186,7 +189,8 @@ class Popup(QWidget):
         if not self.is_calibrated:
             self._calibrate_empirically()
 
-        latest_data = self.get_latest_data()
+        with self._data_lock:
+            latest_data, latest_hit = self._latest_data, self._latest_hit
         if latest_data and latest_data != self._last_latest_data:
             # update popup content
             full_html, new_size = self._calculate_content_and_size_char_count(latest_data)
@@ -194,7 +198,7 @@ class Popup(QWidget):
             self.setFixedSize(new_size)
         self._last_latest_data = latest_data
 
-        popup_active = bool(self._latest_data and self.input_loop.is_virtual_hotkey_down() and config.is_enabled)
+        popup_active = bool(latest_data and self.input_loop.is_virtual_hotkey_down() and config.is_enabled)
         if popup_active:
             self.show_popup()
             self._copy_lookup_text_to_clipboard()
@@ -202,6 +206,8 @@ class Popup(QWidget):
             self.hide_popup()
             self.audio.reset_auto()
         self._handle_word_audio(latest_data if popup_active else None)
+        if self.watcher:
+            self.watcher.tick(top_entry(latest_data) if popup_active else None, latest_hit)
 
         mouse_pos = QCursor.pos()
         self.move_to(mouse_pos.x(), mouse_pos.y())

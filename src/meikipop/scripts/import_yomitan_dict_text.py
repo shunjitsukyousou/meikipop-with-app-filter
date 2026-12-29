@@ -23,6 +23,7 @@ import zipfile
 from collections import defaultdict
 from typing import Optional
 
+from meikipop.dictionary import store
 from meikipop.utils.paths import paths
 
 DATA_DIR          = 'data'
@@ -159,15 +160,14 @@ def load_freq_map_from_zip(zf: zipfile.ZipFile) -> dict:
 
 # ── Term bank loading ──────────────────────────────────────────────────────────
 
-def load_term_banks_from_zip(zf: zipfile.ZipFile) -> list:
-    """Return all rows from term_bank_*.json, preserving order."""
-    rows = []
+def load_term_banks_from_zip(zf: zipfile.ZipFile):
+    """Yield the rows of term_bank_*.json one bank at a time, because all of them can need several GB."""
     for name in sorted(zf.namelist()):
         if not re.match(r'term_bank_\d+\.json', os.path.basename(name)):
             continue
         with zf.open(name) as f:
-            rows.extend(json.load(f))
-    return rows
+            rows = json.load(f)
+        yield from rows
 
 
 # ── Building the internal structures ──────────────────────────────────────────
@@ -190,9 +190,6 @@ def build_from_zip(zf: zipfile.ZipFile, dict_index: int, freq_override: dict,
         if k not in freq_map or v < freq_map[k]:
             freq_map[k] = v
 
-    rows = load_term_banks_from_zip(zf)
-    print(f"    {len(rows)} term rows loaded")
-
     # Group rows by sequence number.
     # Rows with sequence 0 are treated as standalone (no grouping).
     # For sequence > 0, all rows sharing a sequence form one entry.
@@ -200,9 +197,12 @@ def build_from_zip(zf: zipfile.ZipFile, dict_index: int, freq_override: dict,
     # canonical display form.
     seq_groups: dict[int, list] = defaultdict(list)
     standalone_counter = -1  # negative IDs for sequence-0 rows before namespacing
-    for row in rows:
+    n_rows = 0
+    for row in load_term_banks_from_zip(zf):
+        n_rows += 1
         if len(row) < 6:
             continue
+        row[5] = extract_glosses(row[5])  # the converted text is much smaller than the parsed definition
         seq = row[6] if len(row) > 6 else 0
         if seq == 0:
             # Each row is its own entry; give it a unique synthetic sequence
@@ -211,7 +211,9 @@ def build_from_zip(zf: zipfile.ZipFile, dict_index: int, freq_override: dict,
         else:
             seq_groups[seq].append(row)
 
-    entries    = {}
+    print(f"    {n_rows} term rows loaded")
+
+    entries = {}
     lookup_map = defaultdict(list)
     id_base    = dict_index * ID_NAMESPACE
 
@@ -235,10 +237,9 @@ def build_from_zip(zf: zipfile.ZipFile, dict_index: int, freq_override: dict,
             reading = row[1]
             def_tags_str  = row[2] if len(row) > 2 else ''
             rules_str     = row[3] if len(row) > 3 else ''
-            definitions   = row[5] if len(row) > 5 else []
             term_tags_str = row[7] if len(row) > 7 else ''
 
-            glosses = extract_glosses(definitions)
+            glosses = row[5]
             if not glosses:
                 continue
 
@@ -328,7 +329,7 @@ def load_deconjugator_rules() -> list:
 
 def import_zips(zip_paths: list, output: str, language: str = 'japanese') -> dict:
     """
-    Import one or more Yomitan zips into a single pickle at `output`.
+    Import one or more Yomitan zips into a single file at `output`: a database (.db) or a pickle.
     Returns a small summary dict: {'titles': [...], 'revision': str, 'entries': int, 'refs': int}.
     """
     deconjugator_rules = load_deconjugator_rules() if language == 'japanese' else []
@@ -380,8 +381,11 @@ def import_zips(zip_paths: list, output: str, language: str = 'japanese') -> dic
         'language': language,
     }
     os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
-    with open(output, 'wb') as f:
-        pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
+    if output.endswith('.db'):
+        store.write(payload, output)
+    else:
+        with open(output, 'wb') as f:
+            pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     size_mb = os.path.getsize(output) / 1_048_576
     print(f"Saved {size_mb:.1f} MB in {time.time() - t0:.1f}s")

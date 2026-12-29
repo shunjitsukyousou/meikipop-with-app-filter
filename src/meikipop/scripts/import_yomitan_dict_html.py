@@ -25,6 +25,7 @@ import zipfile
 from collections import defaultdict
 from typing import Optional
 
+from meikipop.dictionary import store
 from meikipop.utils.paths import paths
 
 DATA_DIR = 'data'
@@ -403,15 +404,14 @@ def load_freq_map_from_zip(zf: zipfile.ZipFile) -> dict:
 
 # ── Term bank loading ──────────────────────────────────────────────────────────
 
-def load_term_banks_from_zip(zf: zipfile.ZipFile) -> list:
-    """Return all rows from term_bank_*.json files, preserving order."""
-    rows = []
+def load_term_banks_from_zip(zf: zipfile.ZipFile):
+    """Yield the rows of term_bank_*.json one bank at a time, because all of them can need several GB."""
     for name in sorted(zf.namelist()):
         if not re.match(r'term_bank_\d+\.json', os.path.basename(name)):
             continue
         with zf.open(name) as f:
-            rows.extend(json.load(f))
-    return rows
+            rows = json.load(f)
+        yield from rows
 
 
 # ── Building the internal structures ──────────────────────────────────────────
@@ -438,23 +438,25 @@ def build_from_zip(
         if k not in freq_map or v < freq_map[k]:
             freq_map[k] = v
 
-    rows = load_term_banks_from_zip(zf)
-    print(f"    {len(rows)} term rows loaded")
-
     # Group rows by sequence number.
     # sequence > 0 → rows sharing a number form one entry.
     # sequence == 0 → each row is its own standalone entry.
     seq_groups: dict = defaultdict(list)
     standalone_counter = -1
-    for row in rows:
+    n_rows = 0
+    for row in load_term_banks_from_zip(zf):
+        n_rows += 1
         if len(row) < 6:
             continue
+        row[5] = converter.extract_glosses(row[5])  # the converted text is much smaller than the parsed definition
         seq = row[6] if len(row) > 6 else 0
         if seq == 0:
             seq_groups[standalone_counter].append(row)
             standalone_counter -= 1
         else:
             seq_groups[seq].append(row)
+
+    print(f"    {n_rows} term rows loaded")
 
     entries = {}
     lookup_map = defaultdict(list)
@@ -470,10 +472,9 @@ def build_from_zip(
         for row in group_rows:
             def_tags_str = row[2] if len(row) > 2 else ''
             rules_str = row[3] if len(row) > 3 else ''
-            definitions = row[5] if len(row) > 5 else []
             term_tags_str = row[7] if len(row) > 7 else ''
 
-            glosses = converter.extract_glosses(definitions)
+            glosses = row[5]
             if not glosses:
                 continue
 
@@ -546,7 +547,7 @@ def load_deconjugator_rules() -> list:
 
 def import_zips(zip_paths: list, output: str, language: str = 'japanese', use_ruby: bool = True) -> dict:
     """
-    Import one or more Yomitan zips into a single pickle at `output`.
+    Import one or more Yomitan zips into a single file at `output`: a database (.db) or a pickle.
     Returns a small summary dict: {'titles': [...], 'revision': str, 'entries': int, 'refs': int}.
     """
     deconjugator_rules = load_deconjugator_rules() if language == 'japanese' else []
@@ -600,8 +601,11 @@ def import_zips(zip_paths: list, output: str, language: str = 'japanese', use_ru
         'language': language,
     }
     os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
-    with open(output, 'wb') as f:
-        pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
+    if output.endswith('.db'):
+        store.write(payload, output)
+    else:
+        with open(output, 'wb') as f:
+            pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     size_mb = os.path.getsize(output) / 1_048_576
     print(f"Saved {size_mb:.1f} MB in {time.time() - t0:.1f}s")

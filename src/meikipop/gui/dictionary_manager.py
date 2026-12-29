@@ -10,8 +10,8 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QT
                              QProgressDialog, QMessageBox)
 
 from meikipop.config.config import LANGUAGES
-from meikipop.dictionary.customdict import Dictionary
 from meikipop.dictionary.library import library, detect_language, read_zip_title
+from meikipop.gui.recommended_dialog import RecommendedDialog
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ class RedownloadWorker(QThread):
     done = pyqtSignal(bool)
 
     def run(self):
-        self.done.emit(Dictionary._download_dictionary())
+        self.done.emit(library.download_default() and not library.prepare('japanese'))
 
 
 class ImportOptionsDialog(QDialog):
@@ -128,6 +128,9 @@ class DictionaryManagerWidget(QWidget):
         self.import_button = QPushButton("Import…")
         self.import_button.setToolTip("Import Yomitan dictionary .zip files. The default dictionary is never overwritten.")
         self.import_button.clicked.connect(self._import)
+        self.recommended_button = QPushButton("Recommended…")
+        self.recommended_button.setToolTip("Download dictionaries that work well with meikipop.")
+        self.recommended_button.clicked.connect(self._recommended)
         self.remove_button = QPushButton("Remove")
         self.remove_button.clicked.connect(self._remove)
         self.up_button = QPushButton("▲")
@@ -141,7 +144,7 @@ class DictionaryManagerWidget(QWidget):
         self.redownload_button = QPushButton("Re-download Default")
         self.redownload_button.setToolTip("Restore the bundled JMdict + Kanjidic dictionary from the internet.")
         self.redownload_button.clicked.connect(self._redownload)
-        for b in (self.import_button, self.remove_button, self.up_button, self.down_button):
+        for b in (self.recommended_button, self.import_button, self.remove_button, self.up_button, self.down_button):
             buttons.addWidget(b)
         buttons.addStretch()
         buttons.addWidget(self.redownload_button)
@@ -180,9 +183,11 @@ class DictionaryManagerWidget(QWidget):
             self.table.setItem(row, self.COL_ENABLED, check)
 
             title = info.title + (f"  (rev. {info.revision})" if info.revision else "")
+            if info.pruned_by:
+                title += "  — only what Kotonohate lacks"
             name = QTableWidgetItem(title)
             name.setData(Qt.ItemDataRole.UserRole, info.id)
-            missing = not os.path.exists(info.path)
+            missing = not info.file or not os.path.exists(info.path)
             if missing:
                 name.setText(title + ("  — not downloaded yet" if info.is_builtin else "  — file missing"))
             name.setToolTip(info.path)
@@ -191,7 +196,8 @@ class DictionaryManagerWidget(QWidget):
             entries = QTableWidgetItem(f"{info.entries:,}" if info.entries else "—")
             entries.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.table.setItem(row, self.COL_ENTRIES, entries)
-            fmt = {'builtin': 'Built-in', 'html': 'Rich', 'text': 'Plain'}.get(info.format, info.format)
+            fmt = {'builtin': 'Built-in', 'html': 'Rich', 'text': 'Plain', 'kanji': 'Kanji',
+                   'frequency': 'Frequency'}.get(info.format, info.format)
             self.table.setItem(row, self.COL_FORMAT, QTableWidgetItem(fmt))
 
             if info.id == select_id:
@@ -201,7 +207,8 @@ class DictionaryManagerWidget(QWidget):
         has_any = self.table.rowCount() > 0
         if not has_any:
             self.empty_label.setText(f"No {LANGUAGES[self.language]} dictionaries yet. "
-                                     f"Click “Import…” and choose Yomitan .zip files.")
+                                     f"Click “Recommended…” to download one, or “Import…” to choose Yomitan "
+                                     f".zip files.")
         elif not library.active(self.language):
             self.empty_label.setText("All dictionaries for this language are disabled — lookups will show nothing.")
         else:
@@ -214,6 +221,7 @@ class DictionaryManagerWidget(QWidget):
         info = library.get(self._selected_id()) if self._selected_id() else None
         busy = self._worker is not None
         self.import_button.setEnabled(not busy)
+        self.recommended_button.setEnabled(not busy)
         self.remove_button.setEnabled(bool(info) and not info.is_builtin and not busy)
         self.up_button.setEnabled(bool(info) and not busy)
         self.down_button.setEnabled(bool(info) and not busy)
@@ -246,6 +254,13 @@ class DictionaryManagerWidget(QWidget):
         library.remove(info.id)
         self.refresh()
         self.changed.emit()
+
+    def _recommended(self):
+        dialog = RecommendedDialog(self.language, self)
+        dialog.exec()
+        if dialog.any_installed:
+            self.refresh()
+            self.changed.emit()
 
     def _import(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Import Yomitan Dictionaries", "",

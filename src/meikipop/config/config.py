@@ -22,7 +22,6 @@ if IS_WAYLAND:
     os.environ['QT_QPA_PLATFORM'] = 'xcb'
 
 CONFIG_PATH = paths.config_path
-DICT_PATH = paths.dictionary_path
 
 # Supported lookup languages: config value -> display name
 LANGUAGES = {

@@ -8,7 +8,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
-from meikipop.config.config import config, MAX_DICT_ENTRIES, DICT_PATH
+from meikipop.config.config import config, MAX_DICT_ENTRIES
 from meikipop.dictionary.customdict import Dictionary, WRITTEN_FORM_INDEX, READING_INDEX, FREQUENCY_INDEX, ENTRY_ID_INDEX, DEFAULT_FREQ
 from meikipop.dictionary.deconjugator import Deconjugator, Form
 from meikipop.dictionary.library import library
@@ -25,9 +25,6 @@ CHINESE_SEPARATORS = JAPANESE_SEPARATORS | {
     ",", ";", ":", ".", "(", ")", "\"", "'",
 }
 WHITESPACE_REGEX = re.compile(r'\s+')
-
-# Entry IDs of the n-th loaded dictionary are shifted by n * DICT_ID_STRIDE
-DICT_ID_STRIDE = 10 ** 12
 
 logger = logging.getLogger(__name__)
 
@@ -75,28 +72,20 @@ class Lookup(threading.Thread):
 
     @staticmethod
     def _build_dictionary(language: str) -> Tuple[Dictionary, list]:
-        """Load and merge every enabled dictionary for `language`."""
+        """Open every enabled dictionary for `language`."""
+        for problem in library.prepare(language):
+            logger.error(problem)
         dictionary = Dictionary()
         loaded = []
         active = library.active(language)
         if not active:
             logger.warning(f"No enabled dictionaries for language '{language}'. "
                            f"Import one in Settings > Dictionaries.")
-        for n, info in enumerate(active):
-            if info.is_builtin:
-                if not dictionary._is_loaded and n == 0:
-                    ok = dictionary.load_dictionary(DICT_PATH)  # handles first-run download
-                else:
-                    ok = os.path.exists(DICT_PATH) or Dictionary._download_dictionary()
-                    ok = ok and dictionary.merge_from_file(DICT_PATH, id_offset=n * DICT_ID_STRIDE)
-            else:
-                ok = dictionary.merge_from_file(info.path, id_offset=n * DICT_ID_STRIDE)
-            if ok:
+        for info in active:
+            if os.path.exists(info.path) and dictionary.open(info.path):
                 loaded.append(info.title)
             else:
                 logger.error(f"Skipping dictionary '{info.title}' — it could not be loaded.")
-        if len(loaded) > 1:
-            dictionary._validate()
         logger.info(f"Active language: {language} — dictionaries: {', '.join(loaded) or '(none)'}")
         return dictionary, loaded
 
@@ -116,12 +105,14 @@ class Lookup(threading.Thread):
                     dictionary, loaded = self._build_dictionary(language)
                     deconjugator = Deconjugator(dictionary.deconjugator_rules)
                     with self._dict_lock:
-                        self.dictionary = dictionary
+                        old, self.dictionary = self.dictionary, dictionary
                         self.loaded_dictionaries = loaded
                         self.deconjugator = deconjugator
                         self.language = language
                         self.lookup_cache = OrderedDict()
                         self.last_hit_result = None
+                        old.close()
+                    library.delete_removed()
                     success = True
                 except Exception:
                     logger.exception("Failed to reload dictionaries.")
@@ -199,7 +190,7 @@ class Lookup(threading.Thread):
 
         # Append kanji entry for the first character if applicable
         if config.show_kanji and KANJI_REGEX.match(text[0]):
-            kd = self.dictionary.kanji_entries.get(text[0])
+            kd = self.dictionary.kanji(text[0])
             if kd:
                 results.append(KanjiEntry(
                     character=kd['character'],
@@ -227,16 +218,23 @@ class Lookup(threading.Thread):
         collected: Dict[int, Tuple[tuple, Form, int]] = {}
         found_primary_match = False
 
+        # Collect every form first, so each dictionary file is asked only once.
+        candidates = []
+        keys = set()
         for prefix_len in range(len(text), 0, -1):
+            forms = self.deconjugator.deconjugate(text[:prefix_len])
+            forms.add(Form(text=text[:prefix_len]))
+            candidates.append((prefix_len, forms))
+            for form in forms:
+                keys.update((form.text, self._hira_to_kata(form.text), self._kata_to_hira(form.text)))
+        found = self.dictionary.find(keys)
+
+        for prefix_len, forms in candidates:
             prefix = text[:prefix_len]
-
-            forms = self.deconjugator.deconjugate(prefix)
-            forms.add(Form(text=prefix))
-
             prefix_hits = []
 
             for form in forms:
-                map_entries = self._get_map_entries(form.text)
+                map_entries = self._get_map_entries(form.text, found)
                 if not map_entries:
                     continue
 
@@ -252,9 +250,9 @@ class Lookup(threading.Thread):
                     # the entry must contain that part-of-speech.
                     if form.tags:
                         required_pos = form.tags[-1]
-                        entry_senses = self.dictionary.entries.get(entry_id, [])
+                        entry_senses = self.dictionary.senses(entry_id)
                         all_pos = {p for s in entry_senses for p in s['pos']}
-                        if required_pos not in all_pos:
+                        if not self._has_pos(required_pos, all_pos):
                             logger.debug(
                                 f"Pruning id={entry_id} ({written}): "
                                 f"required POS '{required_pos}' not in {all_pos}"
@@ -280,39 +278,34 @@ class Lookup(threading.Thread):
 
         return self._format_and_sort(list(collected.values()), text)
 
+    @staticmethod
+    def _has_pos(required: str, all_pos: set) -> bool:
+        """Yomitan dictionaries only say 'v5' or 'vs' where JMdict says 'v5k' or 'vs-i'."""
+        return required in all_pos or (required[:2] in ('v5', 'vs') and required[:2] in all_pos)
+
     def _do_lookup_chinese(self, text: str) -> List[DictionaryEntry]:
         """
         Chinese has no inflection: match every prefix of `text` directly against
         the headwords, longest first. Sorted by (match_length DESC, priority DESC).
         """
         collected: Dict[int, Tuple[tuple, Form, int]] = {}
-        lookup_map = self.dictionary.lookup_map
+        found = self.dictionary.find(text[:n] for n in range(1, len(text) + 1))
         for prefix_len in range(len(text), 0, -1):
             prefix = text[:prefix_len]
-            for map_entry in lookup_map.get(prefix, ()):
+            for map_entry in found.get(prefix, ()):
                 entry_id = map_entry[ENTRY_ID_INDEX]
                 if entry_id not in collected:
                     collected[entry_id] = (map_entry, Form(text=prefix), prefix_len)
         return self._format_and_sort(list(collected.values()), text)
 
-    def _get_map_entries(self, text: str) -> List[tuple]:
+    def _get_map_entries(self, text: str, found: Dict[str, list]) -> List[tuple]:
         """
-        Look up `text` in lookup_map with hira↔kata fallback.
+        The entries of `text` in `found`, with hira↔kata fallback.
         Kanji and kana strings never share keys so a single map suffices.
         """
-        result = self.dictionary.lookup_map.get(text, [])
-        if result:
-            return list(result)
-        kata = self._hira_to_kata(text)
-        if kata != text:
-            result = self.dictionary.lookup_map.get(kata, [])
-            if result:
-                return list(result)
-        hira = self._kata_to_hira(text)
-        if hira != text:
-            result = self.dictionary.lookup_map.get(hira, [])
-            if result:
-                return list(result)
+        for key in (text, self._hira_to_kata(text), self._kata_to_hira(text)):
+            if key in found:
+                return found[key]
         return []
 
     def _format_and_sort(
@@ -330,10 +323,10 @@ class Lookup(threading.Thread):
         for map_entry, form, match_len in raw:
             written  = map_entry[WRITTEN_FORM_INDEX]
             reading  = map_entry[READING_INDEX] or ''
-            freq     = map_entry[FREQUENCY_INDEX]
+            freq     = self.dictionary.frequency(written, reading, map_entry[FREQUENCY_INDEX])
             entry_id = map_entry[ENTRY_ID_INDEX]
 
-            entry_senses = self.dictionary.entries.get(entry_id, [])
+            entry_senses = self.dictionary.senses(entry_id)
             priority     = self._calculate_priority(written, freq, form, match_len, original_lookup)
 
             key = (written, reading)

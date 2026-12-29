@@ -104,7 +104,7 @@ here are some tips and recommendations:
 
 you can fully customize meikipop's behavior and appearance. right-click the tray icon and choose "settings" to open the configuration gui.
 
-changes are saved to a platform-specific user data directory which contains `config.ini` and `dictionary.pkl`:
+changes are saved to a platform-specific user data directory which contains `config.ini` and the `dictionaries` folder:
 - windows: `%LOCALAPPDATA%\meikipop\`
 - linux: `~/.config/meikipop/`
 - macos: `~/Library/Application Support/meikipop/`
@@ -139,6 +139,13 @@ you can develop your own ocr provider. to get started, you can copy the `dummy` 
 
 for a complete guide, see: [how to create a custom ocr provider](docs/CUSTOM_OCR_PROVIDER.md)
 
+## tests
+
+```bash
+pip install pytest
+pytest
+```
+
 ## building your own dictionary (optional)
 
 in case you want to update your dictionary you can simply run:
@@ -151,7 +158,9 @@ meikipop build-dict
 
 meikipop can look up **japanese** or **simplified chinese**. switch between them under *settings → language & dictionaries*, from the tray icon's *language* menu, or with the language hotkey (default `ctrl+alt+l` on windows; change it under *settings → hotkeys*). japanese uses the bundled jmdict+kanjidic dictionary; chinese needs a yomitan dictionary you import yourself (e.g. a cc-cedict yomitan zip). for chinese, google lens ocr is recommended, since meikiocr is trained on japanese.
 
-the *language & dictionaries* tab lets you import yomitan `.zip` files, enable/disable, reorder and remove them. each import is stored as its own dictionary and **never overwrites the default dictionary**. if an older version of meikipop did overwrite it, use *re-download default*.
+the *language & dictionaries* tab lets you import yomitan `.zip` files, enable/disable, reorder and remove them. each import is stored as its own dictionary and **never overwrites the default dictionary**. dictionaries are sqlite databases, so meikipop reads only the words that you look up and starts quickly. dictionaries of older versions are converted once, at the first start. if an older version of meikipop did overwrite it, use *re-download default*.
+
+click *recommended…* there to download dictionaries that work well with meikipop: kotonohate words and kanji, bee's ultimate grammar dictionary, the jiten frequency list and cc-cedict (chinese). each file is checked before the import. frequency dictionaries also sort the results, and kanji dictionaries replace the meanings in the kanji entry. while kotonohate words is enabled, the default dictionary keeps only the entries that kotonohate does not have. without kotonohate, meikipop downloads the complete one again.
 
 ## word audio
 

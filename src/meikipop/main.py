@@ -12,6 +12,7 @@ from meikipop.config.config import config, APP_NAME, APP_VERSION
 from meikipop.dictionary.lookup import Lookup
 from meikipop.gui.input import InputLoop
 from meikipop.gui.popup import Popup
+from meikipop.gui.prepare_dialog import prepare_dictionaries
 from meikipop.gui.tray import TrayIcon
 from meikipop.ocr.hit_scan import HitScanner
 from meikipop.ocr.ocr import OcrProcessor
@@ -53,6 +54,8 @@ def run_gui():
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+
+    prepare_dictionaries(config.language)
 
     input_loop = InputLoop(shared_state)
     popup_window = Popup(shared_state, input_loop)

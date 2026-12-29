@@ -1,209 +1,87 @@
 # customdict.py
+"""The enabled dictionaries of one language, searched as one."""
 import logging
-import pickle
-import time
-import urllib.request
-import zipfile
-import io
-from collections import defaultdict
+import sqlite3
+from functools import lru_cache
+from typing import Dict, Iterable, List, Optional
 
-from meikipop.utils.paths import paths
+from meikipop.dictionary.store import NO_RANK, DictionaryFile
 
 logger = logging.getLogger(__name__)
 
-DICT_URL = "https://github.com/rtr46/meikipop/releases/download/dictionary-latest/dictionary.zip"
+DEFAULT_FREQ = NO_RANK
 
-DEFAULT_FREQ = 999_999
-
-# MapEntry tuple field indices. value: (written_form, reading, freq, entry_id)
+# MapEntry field indices: (written_form, reading, freq, entry_id)
 WRITTEN_FORM_INDEX = 0
 READING_INDEX = 1
 FREQUENCY_INDEX = 2
 ENTRY_ID_INDEX = 3
 
+# Entry IDs of the n-th dictionary are shifted by n * ID_STRIDE
+ID_STRIDE = 10 ** 12
+
+
 class Dictionary:
     def __init__(self):
-        # Core entries: {entry_id: [sense, ...]}
-        # Each sense: {'glosses': [...], 'pos': [...], 'misc': [...]}
-        self.entries: dict[int, list] = {}
+        # In the order of the list: an earlier dictionary wins ties
+        self._files: List[DictionaryFile] = []
+        self.deconjugator_rules: List[dict] = []
+        self.senses = lru_cache(maxsize=2000)(self._read_senses)
 
-        # lookup_map: surface_form → [(written_form, reading_or_None, freq, entry_id), ...]
-        self.lookup_map: dict[str, list] = defaultdict(list)
-
-        # Kanji character entries from kanjidic2: {character: {...}}
-        self.kanji_entries: dict[str, dict] = {}
-
-        # Deconjugation rules consumed by Deconjugator at runtime
-        self.deconjugator_rules: list[dict] = []
-
-        self._is_loaded = False
-
-    def load_dictionary(self, file_path: str) -> bool:
-        if self._is_loaded:
-            return True
-        logger.info(f"Loading dictionary from '{file_path}'")
-        start = time.perf_counter()
+    def open(self, path: str) -> bool:
+        """Adds a dictionary after the others."""
         try:
-            with open(file_path, 'rb') as f:
-                data = pickle.load(f)
-            self.entries            = data['entries']
-            self.lookup_map         = data['lookup_map']
-            self.kanji_entries      = data.get('kanji_entries', {})
-            self.deconjugator_rules = data.get('deconjugator_rules', [])
-            self._is_loaded = True
-            n_refs = sum(len(v) for v in self.lookup_map.values())
-            logger.info(
-                f"Dictionary loaded in {time.perf_counter() - start:.2f}s"
-                f"({len(self.entries)} core entries, {n_refs} lookup refs)"
-            )
-            self._validate()
-            return True
-        except FileNotFoundError:
-            logger.warning(f"Dictionary file not found. Trying download...")
-            if self._download_dictionary():
-                return self.load_dictionary(file_path)  # retry once after download
-            logger.error(
-                "Dictionary could not be downloaded. "
-                "You can build it manually by running 'meikipop build-dict'."
-            )
+            file = DictionaryFile(path)
+        except (sqlite3.Error, OSError, ValueError, KeyError) as e:
+            logger.error(f"Failed to open dictionary '{path}': {e}")
             return False
-        except Exception as e:
-            logger.error(f"Failed to load dictionary: {e}")
-            return False
-
-    def merge_from_file(self, file_path: str, id_offset: int = 0) -> bool:
-        """
-        Merge another dictionary pickle into this one. Entry IDs of the merged
-        file are shifted by `id_offset` so several dictionaries can coexist.
-        """
-        logger.info(f"Loading dictionary from '{file_path}'")
-        start = time.perf_counter()
-        try:
-            with open(file_path, 'rb') as f:
-                data = pickle.load(f)
-        except Exception as e:
-            logger.error(f"Failed to load dictionary '{file_path}': {e}")
-            return False
-
-        entries = data.get('entries', {})
-        lookup_map = data.get('lookup_map', {})
-
-        if not self._is_loaded and id_offset == 0:
-            # First dictionary: adopt the structures directly (no copying)
-            self.entries = entries
-            self.lookup_map = defaultdict(list, lookup_map)
-        else:
-            if not isinstance(self.lookup_map, defaultdict):
-                self.lookup_map = defaultdict(list, self.lookup_map)
-            if id_offset:
-                for eid, senses in entries.items():
-                    self.entries[eid + id_offset] = senses
-                for surface, me_list in lookup_map.items():
-                    self.lookup_map[surface].extend(
-                        (wf, rd, fq, eid + id_offset) for wf, rd, fq, eid in me_list)
-            else:
-                self.entries.update(entries)
-                for surface, me_list in lookup_map.items():
-                    self.lookup_map[surface].extend(me_list)
-
-        for ch, kd in data.get('kanji_entries', {}).items():
-            self.kanji_entries.setdefault(ch, kd)
-        if not self.deconjugator_rules and data.get('deconjugator_rules'):
-            self.deconjugator_rules = data['deconjugator_rules']
-
-        self._is_loaded = True
-        logger.info(f"Merged '{file_path}' in {time.perf_counter() - start:.2f}s ({len(entries)} entries)")
+        self._files.append(file)
+        self.deconjugator_rules = self.deconjugator_rules or file.rules
         return True
 
-    def redownload(self) -> bool:
-        """Re-download the bundled default dictionary (overwrites dictionary.pkl)."""
-        return self._download_dictionary()
+    def close(self):
+        """Lets go of the files. On Windows, an open file cannot be deleted."""
+        for file in self._files:
+            file.close()
+        self._files = []
 
-    @staticmethod
-    def _download_dictionary() -> bool:
-        try:
-            with urllib.request.urlopen(DICT_URL) as response:
-                data = response.read()
-            with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                zf.extract("dictionary.pkl", path=paths.data_dir)
-            logger.info("Dictionary downloaded successfully.")
-            return True
-        except Exception as e:
-            logger.error(f"Failed to download dictionary: {e}")
-            return False
+    def find(self, keys: Iterable[str]) -> Dict[str, list]:
+        """{surface form: [map entry, ...]} of all dictionaries, for the keys that exist."""
+        keys = list(keys)
+        found: Dict[str, list] = {}
+        for n, file in enumerate(self._files):
+            for key, refs in file.refs(keys).items():
+                found.setdefault(key, []).extend(
+                    (written, reading, freq, entry_id + n * ID_STRIDE) for written, reading, freq, entry_id in refs)
+        return found
 
+    def _read_senses(self, entry_id: int) -> list:
+        """The senses of an entry. The list is shared, so callers must not change it."""
+        n, own_id = divmod(entry_id, ID_STRIDE)
+        return self._files[n].senses(own_id)
 
-    def _validate(self):
-        """
-        Scan the loaded dictionary for structural invariants and log warnings
-        for any violations found. Never raises — validation is advisory only.
+    def kanji(self, character: str) -> Optional[dict]:
+        """An imported kanji dictionary replaces the meanings of the built-in one, but not its extras."""
+        result = None
+        for new in filter(None, (file.kanji(character) for file in self._files)):
+            if result is None:
+                result = new
+            elif bool(result.get('imported')) != bool(new.get('imported')):
+                imported, builtin = (result, new) if result.get('imported') else (new, result)
+                result = {**imported, **{key: imported.get(key) or builtin.get(key, [])
+                                         for key in ('readings', 'components', 'examples')}}
+        return result
 
-        Invariants checked:
-          - Every map entry tuple has exactly 4 elements
-          - written_form is a non-empty str or None (None is valid for kana-only)
-          - reading is a str or None
-          - freq is an int
-          - entry_id exists in self.entries
-          - A map entry reached via a kanji-containing key must not have
-            written_form=None (that would render as an invisible entry)
-        """
-        issues = 0
-        missing_entry_ids = set()
-
-        for surface, me_list in self.lookup_map.items():
-            surface_has_kanji = any(0x4E00 <= ord(c) <= 0x9FFF for c in surface)
-            for me in me_list:
-                if len(me) != 4:
-                    logger.warning(
-                        f"Malformed map entry under key '{surface}': "
-                        f"expected 4 fields, got {len(me)} — {me!r}"
-                    )
-                    issues += 1
-                    continue
-
-                wf, rd, freq, entry_id = me
-
-                if wf is not None and not isinstance(wf, str):
-                    logger.warning(
-                        f"Map entry under '{surface}': written_form is {type(wf).__name__} "
-                        f"(expected str or None) — entry_id={entry_id}"
-                    )
-                    issues += 1
-
-                if rd is not None and not isinstance(rd, str):
-                    logger.warning(
-                        f"Map entry under '{surface}': reading is {type(rd).__name__} "
-                        f"(expected str or None) — entry_id={entry_id}"
-                    )
-                    issues += 1
-
-                if not isinstance(freq, int):
-                    logger.warning(
-                        f"Map entry under '{surface}': freq is {type(freq).__name__} "
-                        f"(expected int) — entry_id={entry_id}"
-                    )
-                    issues += 1
-
-                if surface_has_kanji and wf is None:
-                    logger.warning(
-                        f"Map entry under kanji key '{surface}' has written_form=None "
-                        f"(entry will display incorrectly) — entry_id={entry_id}"
-                    )
-                    issues += 1
-
-                if entry_id not in self.entries:
-                    missing_entry_ids.add(entry_id)
-                    issues += 1
-
-        if missing_entry_ids:
-            logger.warning(
-                f"{len(missing_entry_ids)} entry ID(s) referenced in lookup_map "
-                f"have no matching core entry — first few: "
-                f"{sorted(missing_entry_ids)[:5]}"
-            )
-
-        if issues == 0:
-            logger.info("Dictionary validation passed with no issues.")
-        else:
-            logger.warning(f"Dictionary validation found {issues} issue(s) — "
-                           f"some entries may display incorrectly.")
+    def frequency(self, term: str, reading: str, default: int) -> int:
+        """The rank of a word in the first frequency dictionary that has it, or `default`, its own rank."""
+        reading = '' if reading == term else reading or ''
+        for is_fallback in (False, True):
+            for key in ((reading, '') if reading else ('',)):
+                for file in self._files:
+                    if file.ranks_are_fallback == is_fallback:
+                        rank = file.rank(term, key)
+                        if rank is not None:
+                            return rank
+            if default < DEFAULT_FREQ:
+                break
+        return default

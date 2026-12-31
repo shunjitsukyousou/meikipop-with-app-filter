@@ -57,3 +57,14 @@ def test_wheel_does_not_change_a_field_that_was_not_clicked(dialog):
         center, spin.mapToGlobal(center), QPoint(), QPoint(0, 120), Qt.MouseButton.NoButton,
         Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
     assert spin.value() == before
+
+
+def test_new_thread_limit_reloads_the_ocr(dialog, monkeypatch):
+    from meikipop.config.config import config
+    monkeypatch.setattr(config, 'ocr_threads', 2)
+    monkeypatch.setattr(config, 'ocr_provider', 'meikiocr (local)')
+    dialog.tab_games.problem = lambda: None
+    dialog.ocr_threads_spin.setValue(1)
+    dialog.save_and_accept()
+    assert config.ocr_threads == 1
+    dialog.ocr_processor.switch_provider.assert_called_once_with('meikiocr (local)', reload=True)

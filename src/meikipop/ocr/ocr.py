@@ -34,6 +34,7 @@ class OcrProcessor(threading.Thread):
     def run(self):
         logger.debug("OCR thread started.")
         while self.shared_state.running:
+            ocr_result = None
             try:
                 screenshot = self.shared_state.ocr_queue.get()
                 if not self.shared_state.running: break
@@ -51,6 +52,7 @@ class OcrProcessor(threading.Thread):
             except:
                 logger.exception("An unexpected error occurred in the ocr loop. Continuing...")
             finally:
+                self.screen_manager.scan_finished(ocr_result is not None)
                 if config.auto_scan_mode:
                     self.shared_state.screenshot_trigger_event.set()
         logger.debug("OCR thread stopped.")
@@ -60,8 +62,8 @@ class OcrProcessor(threading.Thread):
             return self.ocr_backend.scan(image)
 
     # todo combine methods?
-    def switch_provider(self, provider_name: str):
-        if self.ocr_backend and provider_name == self.ocr_backend.NAME:
+    def switch_provider(self, provider_name: str, reload: bool = False):
+        if self.ocr_backend and provider_name == self.ocr_backend.NAME and not reload:
             return
 
         if provider_name in self.available_providers:

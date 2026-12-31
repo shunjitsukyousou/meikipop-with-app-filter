@@ -31,7 +31,7 @@ from typing import Callable, List, Optional
 
 from meikipop.config.config import LANGUAGES
 from meikipop.dictionary import store
-from meikipop.dictionary.yomitan_banks import contents, import_banks
+from meikipop.dictionary.yomitan_banks import has_terms, import_banks
 from meikipop.utils.paths import paths
 
 logger = logging.getLogger(__name__)
@@ -353,6 +353,17 @@ class DictionaryLibrary:
             logger.error(f"Failed to download the default dictionary: {e}")
             return False
 
+    @staticmethod
+    def _import(zip_path: str, out_path: str, language: str, fmt: Optional[str], use_ruby: bool) -> dict:
+        """Converts the zip. Without a format it has no words, only kanji or frequencies."""
+        if fmt is None:
+            return import_banks(zip_path, out_path, language)
+        if fmt == 'text':
+            from meikipop.scripts.import_yomitan_dict_text import import_zips
+            return import_zips([zip_path], out_path, language=language)
+        from meikipop.scripts.import_yomitan_dict_html import import_zips
+        return import_zips([zip_path], out_path, language=language, use_ruby=use_ruby)
+
     def import_dictionary(self, zip_path: str, language: Optional[str] = None, fmt: str = 'html',
                           use_ruby: bool = True, title: Optional[str] = None) -> DictInfo:
         """
@@ -370,16 +381,10 @@ class DictionaryLibrary:
         os.makedirs(LIBRARY_DIR, exist_ok=True)
 
         with zipfile.ZipFile(zip_path) as zf:
-            has_terms = 'term' in contents(zf)
-        if not has_terms:
-            summary = import_banks(zip_path, out_path, language)
-            fmt = summary['format']
-        elif fmt == 'text':
-            from meikipop.scripts.import_yomitan_dict_text import import_zips
-            summary = import_zips([zip_path], out_path, language=language)
-        else:
-            from meikipop.scripts.import_yomitan_dict_html import import_zips
-            summary = import_zips([zip_path], out_path, language=language, use_ruby=use_ruby)
+            is_word_list = has_terms(zf)
+        with store.gc_paused():
+            summary = self._import(zip_path, out_path, language, fmt if is_word_list else None, use_ruby)
+        fmt = fmt if is_word_list else summary['format']
 
         info = DictInfo(
             id=dict_id,

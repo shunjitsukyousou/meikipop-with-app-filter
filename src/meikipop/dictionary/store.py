@@ -5,11 +5,12 @@ The file format of the dictionaries: one SQLite database for each.
 meikipop reads only the words that are looked up, so it starts at once and needs little memory.
 Lists are stored as JSON, and the definitions also compressed, because no search looks inside them.
 """
+import gc
 import json
 import os
 import sqlite3
 import zlib
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
@@ -24,6 +25,18 @@ CREATE TABLE entries (id INTEGER PRIMARY KEY, senses BLOB NOT NULL);
 CREATE TABLE kanji (character TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE frequencies (term TEXT, reading TEXT, rank INTEGER NOT NULL, PRIMARY KEY (term, reading)) WITHOUT ROWID;
 """
+
+
+@contextmanager
+def gc_paused():
+    """For work that makes millions of objects: the garbage collector would look through them again and again."""
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_on:
+            gc.enable()
 
 
 def _json(value) -> str:

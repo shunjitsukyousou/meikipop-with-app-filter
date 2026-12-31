@@ -25,6 +25,11 @@ def read_index(zf: zipfile.ZipFile) -> dict:
         return json.load(f)
 
 
+def has_terms(zf: zipfile.ZipFile) -> bool:
+    """Like 'term' in contents(zf), without reading the banks."""
+    return any((m := _BANK.match(os.path.basename(n))) and m.group(1) == 'term' for n in zf.namelist())
+
+
 def contents(zf: zipfile.ZipFile) -> Set[str]:
     """What the zip has: 'term', 'kanji', 'freq'."""
     kinds = {m.group(1) for n in zf.namelist() if (m := _BANK.match(os.path.basename(n)))}

@@ -312,8 +312,11 @@ def build_from_zip(zf: zipfile.ZipFile, dict_index: int, freq_override: dict,
     return entries, lookup_map
 
 
+_KANJI = re.compile('[\u4e00-\u9fff]')
+
+
 def _has_kanji(text: str) -> bool:
-    return any(0x4E00 <= ord(c) <= 0x9FFF for c in text)
+    return _KANJI.search(text) is not None
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────

@@ -169,6 +169,7 @@ class StructuredContentConverter:
 
     def __init__(self, use_ruby: bool = True):
         self.use_ruby = use_ruby
+        self._wrappers: dict = {}  # (tag, *style) -> (before, after)
 
     # ── Ruby ──────────────────────────────────────────────────────────────
 
@@ -238,7 +239,7 @@ class StructuredContentConverter:
         if isinstance(node, str):
             return _esc(node)
         if isinstance(node, list):
-            return ''.join(self._node_to_html(child) for child in node)
+            return ''.join([self._node_to_html(child) for child in node])
         if not isinstance(node, dict):
             return ''
 
@@ -276,47 +277,50 @@ class StructuredContentConverter:
             if not (isinstance(data, dict) and data):
                 return inner
 
-        # ── Style resolution ─────────────────────────────────────────────
+        # ── Wrapper ──────────────────────────────────────────────────────
+        opening, closing = self._wrapper(tag, style)
+        return f'{opening}{inner}{closing}'
+
+    def _wrapper(self, tag: str, style: dict) -> tuple[str, str]:
+        """What comes before and after the content. A dictionary repeats a few styles millions of times."""
+        try:
+            key = (tag, *style.items())
+            found = self._wrappers.get(key)
+        except TypeError:  # a value is a list
+            return self._build_wrapper(tag, style)
+        if found is None:
+            found = self._wrappers[key] = self._build_wrapper(tag, style)
+        return found
+
+    @staticmethod
+    def _build_wrapper(tag: str, style: dict) -> tuple[str, str]:
         char_props, block_props, has_border = _style_to_props(style)
 
         if tag in _CELL_TAGS:
             # Table cells: synthesize border shorthand (Qt supports it here)
-            border_css = _synthesize_border(style)
-            if not border_css:
-                border_css = 'border:1px solid'  # default so table is legible
-            cell_props = {**char_props, **block_props}
-            cell_props['border'] = border_css.split(':', 1)[1]  # just the value
-            # Rebuild properly
-            all_props = {**char_props, **block_props, 'border': border_css.split(':', 1)[1]}
-            css = _props_to_css(all_props)
-
+            border_css = _synthesize_border(style) or 'border:1px solid'  # default so table is legible
+            css = _props_to_css({**char_props, **block_props, 'border': border_css.split(':', 1)[1]})
         elif tag == 'table':
             border_css = _synthesize_border(style)
             all_props = {**char_props, **block_props}
             if border_css:
                 all_props['border'] = border_css.split(':', 1)[1]
             css = _props_to_css(all_props)
-
         elif tag in _BLOCK_TAGS:
             css = _props_to_css({**char_props, **block_props})
-
         else:
             # span and unknown inline tags: only char-level
             css = _props_to_css(char_props)
 
-        # ── Border fallback for non-table elements ────────────────────────
+        opening = closing = ''
         # Qt ignores border-* on spans/divs. Signal the border visually by
         # wrapping the content in square brackets instead.
         if has_border and tag not in _CELL_TAGS and tag != 'table':
-            inner = f'[{inner}]'
-
-        style_attr = f' style="{css}"' if css else ''
-
-        if tag in _RENDERED_TAGS:
-            return f'<{tag}{style_attr}>{inner}</{tag}>'
-
-        # Unknown tag: drop wrapper, keep content
-        return inner
+            opening, closing = '[', ']'
+        if tag in _RENDERED_TAGS:  # unknown tag: drop wrapper, keep content
+            style_attr = f' style="{css}"' if css else ''
+            opening, closing = f'<{tag}{style_attr}>{opening}', f'{closing}</{tag}>'
+        return opening, closing
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -416,8 +420,11 @@ def load_term_banks_from_zip(zf: zipfile.ZipFile):
 
 # ── Building the internal structures ──────────────────────────────────────────
 
+_KANJI = re.compile('[\u4e00-\u9fff]')
+
+
 def _has_kanji(text: str) -> bool:
-    return any(0x4E00 <= ord(c) <= 0x9FFF for c in text)
+    return _KANJI.search(text) is not None
 
 
 def build_from_zip(

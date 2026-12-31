@@ -26,6 +26,7 @@ from collections import defaultdict
 from typing import Optional
 
 from meikipop.dictionary import store
+from meikipop.dictionary.term_banks import read_rows
 from meikipop.utils.paths import paths
 
 DATA_DIR = 'data'
@@ -406,18 +407,6 @@ def load_freq_map_from_zip(zf: zipfile.ZipFile) -> dict:
     return freq
 
 
-# ── Term bank loading ──────────────────────────────────────────────────────────
-
-def load_term_banks_from_zip(zf: zipfile.ZipFile):
-    """Yield the rows of term_bank_*.json one bank at a time, because all of them can need several GB."""
-    for name in sorted(zf.namelist()):
-        if not re.match(r'term_bank_\d+\.json', os.path.basename(name)):
-            continue
-        with zf.open(name) as f:
-            rows = json.load(f)
-        yield from rows
-
-
 # ── Building the internal structures ──────────────────────────────────────────
 
 _KANJI = re.compile('[\u4e00-\u9fff]')
@@ -451,11 +440,10 @@ def build_from_zip(
     seq_groups: dict = defaultdict(list)
     standalone_counter = -1
     n_rows = 0
-    for row in load_term_banks_from_zip(zf):
+    for row in read_rows(zf, 'html', converter.use_ruby):
         n_rows += 1
         if len(row) < 6:
             continue
-        row[5] = converter.extract_glosses(row[5])  # the converted text is much smaller than the parsed definition
         seq = row[6] if len(row) > 6 else 0
         if seq == 0:
             seq_groups[standalone_counter].append(row)

@@ -7,6 +7,12 @@ if len(sys.argv) > 2 and sys.argv[1] == '--hook-helper':
 
     sys.exit(hook_helper(sys.argv[2:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == '--import-helper':
+    # The same for the helpers of a dictionary import.
+    from meikipop.dictionary.term_banks import helper_main
+
+    sys.exit(helper_main(sys.argv[2:]))
+
 import argparse
 import signal
 import threading

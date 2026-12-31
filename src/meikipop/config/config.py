@@ -41,6 +41,7 @@ class Config:
             'max_lookup_length': 25,
             'copy_lookup_to_clipboard': True,
             'open_texthooker': True,
+            'import_cores': 0,  # 0: automatic
             'texthooker_url': 'https://anacreondjt.gitlab.io/texthooker.html',
             'glens_low_bandwidth': False,
             'ocr_provider': 'meikiocr (local)',

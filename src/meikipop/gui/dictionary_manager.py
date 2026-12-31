@@ -9,8 +9,9 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QT
                              QFormLayout, QComboBox, QCheckBox, QDialogButtonBox, QLabel,
                              QProgressDialog, QMessageBox)
 
-from meikipop.config.config import LANGUAGES
+from meikipop.config.config import LANGUAGES, config
 from meikipop.dictionary.library import library, detect_language, read_zip_title
+from meikipop.dictionary.term_banks import automatic_cores
 from meikipop.gui.recommended_dialog import RecommendedDialog
 
 logger = logging.getLogger(__name__)
@@ -150,6 +151,20 @@ class DictionaryManagerWidget(QWidget):
         buttons.addWidget(self.redownload_button)
         layout.addLayout(buttons)
 
+        cores_row = QHBoxLayout()
+        self.cores_combo = QComboBox()
+        self.cores_combo.addItem(f"Automatic ({automatic_cores()})", 0)
+        for n in range(1, (os.cpu_count() or 1) + 1):
+            self.cores_combo.addItem(str(n), n)
+        self.cores_combo.setCurrentIndex(max(0, self.cores_combo.findData(config.import_cores)))
+        self.cores_combo.setToolTip("More cores import large dictionaries faster, but need more memory and can slow "
+                                    "down a game in the meantime.\nChoose 1 if imports make problems.")
+        self.cores_combo.currentIndexChanged.connect(self._on_cores_changed)
+        cores_row.addWidget(QLabel("CPU Cores for Importing:"))
+        cores_row.addWidget(self.cores_combo)
+        cores_row.addStretch()
+        layout.addLayout(cores_row)
+
         self.empty_label = QLabel()
         self.empty_label.setWordWrap(True)
         layout.addWidget(self.empty_label)
@@ -261,6 +276,10 @@ class DictionaryManagerWidget(QWidget):
         if dialog.any_installed:
             self.refresh()
             self.changed.emit()
+
+    def _on_cores_changed(self):
+        config.import_cores = self.cores_combo.currentData()
+        config.save()
 
     def _import(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Import Yomitan Dictionaries", "",

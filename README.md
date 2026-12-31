@@ -109,6 +109,8 @@ changes are saved to a platform-specific user data directory which contains `con
 - linux: `~/.config/meikipop/`
 - macos: `~/Library/Application Support/meikipop/`
 
+meikipop opens a [texthooker page](https://anacreondjt.gitlab.io/texthooker.html) in your browser when it starts. turn it off with *settings → general → open texthooker page on start*, or set another address as `texthooker_url` in `config.ini`.
+
 ## using alternative ocr backends...
 
 meikipop's architecture allows you to choose whatever ocr suits your use case best:

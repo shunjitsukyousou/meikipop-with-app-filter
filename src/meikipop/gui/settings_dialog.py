@@ -1,12 +1,13 @@
 # meikipop/gui/settings_dialog.py
 import threading
 
-from PyQt6.QtCore import Qt, pyqtSignal, QObject
+from PyQt6.QtCore import QEvent, Qt, pyqtSignal, QObject
 from PyQt6.QtGui import QColor, QIcon, QFontDatabase
 from PyQt6.QtWidgets import (QFileDialog, QMessageBox, QProgressDialog, QWidget, QDialog, QFormLayout, QComboBox,
                              QSpinBox, QCheckBox, QPushButton, QColorDialog, QVBoxLayout, QHBoxLayout,
                              QGroupBox, QDialogButtonBox, QLabel, QSlider, QDoubleSpinBox,
-                             QTabWidget, QSizePolicy, QFontComboBox, QListWidget, QListWidgetItem)
+                             QTabWidget, QSizePolicy, QFontComboBox, QListWidget, QListWidgetItem,
+                             QAbstractSpinBox, QFrame, QScrollArea)
 
 from meikipop.dictionary.lookup import Lookup
 from meikipop.config.config import config, APP_NAME, IS_WINDOWS, LANGUAGES
@@ -66,7 +67,9 @@ class SettingsDialog(QDialog):
 
         self.setWindowTitle(f"{APP_NAME} Settings")
         self.setWindowIcon(QIcon("icon.ico"))
-        self.setMinimumWidth(860)  # shows all tabs
+        self.setMinimumSize(480, 320)  # smaller than the content, the tabs scroll
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
+        self.setSizeGripEnabled(True)
 
         # Keep track of all form layouts to unify their spacing later
         self.form_layouts = []
@@ -89,6 +92,7 @@ class SettingsDialog(QDialog):
 
         # Create the Tab Widget
         self.tabs = QTabWidget()
+        self._tab_scrolls = {}  # tab content -> the scroll area around it
 
         # ==========================================
         # TAB 1: General
@@ -126,6 +130,11 @@ class SettingsDialog(QDialog):
         self.copy_clipboard_check.setChecked(config.copy_lookup_to_clipboard)
         self.copy_clipboard_check.setToolTip("Copy the text being looked up to the clipboard whenever the popup appears.")
         core_layout.addRow("Copy Lookup to Clipboard:", self.copy_clipboard_check)
+
+        self.open_texthooker_check = QCheckBox()
+        self.open_texthooker_check.setChecked(config.open_texthooker)
+        self.open_texthooker_check.setToolTip(f"Open {config.texthooker_url} in your browser when meikipop starts.")
+        core_layout.addRow("Open Texthooker Page on Start:", self.open_texthooker_check)
 
         if IS_WINDOWS:
             self.magpie_check = QCheckBox()
@@ -570,14 +579,14 @@ class SettingsDialog(QDialog):
         self.tab_words = WordsTab(reading.words, config.language)
 
         # Add tabs to main layout
-        self.tabs.addTab(self.tab_general, "General")
-        self.tabs.addTab(self.tab_hotkeys, "Hotkeys")
-        self.tabs.addTab(self.tab_dicts, "Language && Dictionaries")
-        self.tabs.addTab(self.tab_games, "Games")
-        self.tabs.addTab(self.tab_words, "Frequent Words")
-        self.tabs.addTab(self.tab_audio, "Audio")
-        self.tabs.addTab(self.tab_content, "Popup Content")
-        self.tabs.addTab(self.tab_appearance, "Popup Appearance")
+        self._add_tab(self.tab_general, "General")
+        self._add_tab(self.tab_hotkeys, "Hotkeys")
+        self._add_tab(self.tab_dicts, "Language && Dictionaries")
+        self._add_tab(self.tab_games, "Games")
+        self._add_tab(self.tab_words, "Frequent Words")
+        self._add_tab(self.tab_audio, "Audio")
+        self._add_tab(self.tab_content, "Popup Content")
+        self._add_tab(self.tab_appearance, "Popup Appearance")
         main_layout.addWidget(self.tabs)
 
         # Buttons
@@ -597,6 +606,7 @@ class SettingsDialog(QDialog):
         self._update_glens_state(self.ocr_provider_combo.currentText())
         self._update_kanji_options_state(self.show_kanji_check.isChecked())
         self._update_audio_state()
+        self._fit_to_screen()
 
     def _set_expanding(self, widget):
         """Helper to let a widget expand horizontally"""
@@ -650,6 +660,41 @@ class SettingsDialog(QDialog):
         self.font_family_combo.blockSignals(False)
         self.font_family_label.setText(f"Font Family ({LANGUAGES[language]}):")
         self._font_language = language
+
+    def _add_tab(self, content: QWidget, title: str):
+        """Add a tab that scrolls when the window is smaller than its content."""
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(content)
+        content.setAutoFillBackground(False)  # keep the background of the tab
+        scroll.viewport().setAutoFillBackground(False)
+        self._tab_scrolls[content] = scroll
+        self.tabs.addTab(scroll, title)
+        # Scrolling past a field must not change its value: it takes the wheel only once clicked.
+        for kind in (QComboBox, QAbstractSpinBox, QSlider):
+            for field in content.findChildren(kind):
+                field.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                field.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.Wheel and isinstance(watched, (QComboBox, QAbstractSpinBox, QSlider))
+                and not watched.hasFocus()):
+            event.ignore()  # the scroll area gets it instead
+            return True
+        return super().eventFilter(watched, event)
+
+    def _fit_to_screen(self):
+        """Start large enough for the tallest tab, but never larger than the screen."""
+        content = max(tab.sizeHint().height() for tab in self._tab_scrolls)
+        around = self.sizeHint().height() - self.tabs.sizeHint().height() + self.tabs.tabBar().sizeHint().height()
+        width, height = 900, content + around + 20
+        screen = self.screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = min(width, available.width() - 40)
+            height = min(height, available.height() - 80)  # room for the title bar
+        self.resize(width, height)
 
     def _on_language_changed(self):
         language = self._selected_language()
@@ -952,7 +997,7 @@ class SettingsDialog(QDialog):
     def save_and_accept(self):
         problem = self.tab_games.problem()
         if problem:
-            self.tabs.setCurrentWidget(self.tab_games)
+            self.tabs.setCurrentWidget(self._tab_scrolls[self.tab_games])
             QMessageBox.warning(self, "NihongoTracker", problem)
             return
         # Update OCR Provider
@@ -965,6 +1010,7 @@ class SettingsDialog(QDialog):
         config.glens_low_bandwidth = self.glens_compression_check.isChecked()
         config.max_lookup_length = self.max_lookup_spin.value()
         config.copy_lookup_to_clipboard = self.copy_clipboard_check.isChecked()
+        config.open_texthooker = self.open_texthooker_check.isChecked()
         config.auto_scan_mode = self.auto_scan_check.isChecked()
         config.auto_scan_interval_seconds = self.auto_scan_interval_spin.value()
         config.auto_scan_mode_lookups_without_hotkey = self.auto_scan_no_hotkey_check.isChecked()

@@ -26,6 +26,7 @@ from meikipop.ocr.ocr import OcrProcessor
 from meikipop.reading.service import ReadingService
 from meikipop.screenshot.screenmanager import ScreenManager
 from meikipop.utils.lastest_queue import LatestValueQueue
+from meikipop.utils.texthooker import open_texthooker_page
 
 
 def qt_message_handler(mode, context, message):
@@ -79,6 +80,8 @@ def run_gui():
 
     for t in [lookup, hit_scanner, ocr_processor, screen_manager, input_loop, reading]:
         t.start()
+
+    open_texthooker_page()
 
     ready_message = f"""
     --------------------------------------------------

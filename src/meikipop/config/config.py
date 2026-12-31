@@ -40,6 +40,8 @@ class Config:
             'scan_region': 'region',
             'max_lookup_length': 25,
             'copy_lookup_to_clipboard': True,
+            'open_texthooker': True,
+            'texthooker_url': 'https://anacreondjt.gitlab.io/texthooker.html',
             'glens_low_bandwidth': False,
             'ocr_provider': 'meikiocr (local)',
             'auto_scan_mode': True,

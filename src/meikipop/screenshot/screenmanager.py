@@ -7,6 +7,7 @@ from PIL import Image
 
 from meikipop.config.config import config, IS_WAYLAND
 from meikipop.gui.region_selector import RegionSelector
+from meikipop.screenshot.change import barely_changed
 from meikipop.utils.foreground_app import is_target_program_focused
 
 if IS_WAYLAND:
@@ -25,7 +26,9 @@ class ScreenManager(threading.Thread):
         super().__init__(daemon=True, name="ScreenManager")
         self.shared_state = shared_state
         self.monitor = None
-        self.last_ocr_put_time = 0.0
+        self.last_scan_end = float('-inf')
+        self.scan_running = False
+        self.last_scan_failed = False
         self.last_screenshot = None
         self.last_mouse_pos = None
         self.input_loop = input_loop
@@ -61,8 +64,13 @@ class ScreenManager(threading.Thread):
                         self.shared_state.screenshot_trigger_event.set()
                     continue
 
-                # prevent multiple ocr runs during auto_scan_interval_seconds
-                seconds_since_last_ocr = time.perf_counter() - self.last_ocr_put_time
+                # one scan at a time. scan_finished() is followed by a new trigger
+                if config.auto_scan_mode and self.scan_running:
+                    continue
+
+                # Rest for auto_scan_interval_seconds after each scan. Counted from its end, so that
+                # slow scans don't follow each other without a pause and heat up the computer.
+                seconds_since_last_ocr = time.perf_counter() - self.last_scan_end
                 if config.auto_scan_mode and seconds_since_last_ocr < config.auto_scan_interval_seconds:
                     logger.debug(
                         f"...{seconds_since_last_ocr:.2f}s since last ocr, sleeping for another {config.auto_scan_interval_seconds - seconds_since_last_ocr:.2f}s")
@@ -88,15 +96,29 @@ class ScreenManager(threading.Thread):
                     self._sleep_and_handle_loop_exit(0.1)
                     continue
 
+                # The last scanned picture stays the reference, so slow changes add up until they count.
+                # With the hotkey, only an identical picture is skipped (above).
+                if config.auto_scan_mode and self.last_screenshot and not self.last_scan_failed \
+                        and barely_changed(self.last_screenshot, screenshot):
+                    logger.debug("Screen content barely changed... skipping ocr")
+                    self._sleep_and_handle_loop_exit(0.1)
+                    continue
+
                 self.last_screenshot = screenshot
                 self.last_mouse_pos = self.input_loop.get_mouse_pos()
                 img = Image.frombytes("RGB", screenshot.size, screenshot.bgra, "raw", "BGRX")
+                self.scan_running = True
                 self.shared_state.ocr_queue.put(img)
-                self.last_ocr_put_time = time.perf_counter()
             except:
                 logger.exception("An unexpected error occurred in the screenshot loop. Continuing...")
                 self._sleep_and_handle_loop_exit(1)
         logger.debug("Screenshot thread stopped.")
+
+    def scan_finished(self, ok: bool):
+        """The OCR thread calls this after each scan, before it triggers the next one."""
+        self.last_scan_failed = not ok
+        self.last_scan_end = time.perf_counter()
+        self.scan_running = False
 
     def take_screenshot(self):
         with mss.mss() as sct:

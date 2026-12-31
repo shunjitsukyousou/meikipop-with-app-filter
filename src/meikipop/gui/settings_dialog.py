@@ -1,4 +1,5 @@
 # meikipop/gui/settings_dialog.py
+import os
 import threading
 
 from PyQt6.QtCore import QEvent, Qt, pyqtSignal, QObject
@@ -136,6 +137,14 @@ class SettingsDialog(QDialog):
         self.open_texthooker_check.setToolTip(f"Open {config.texthooker_url} in your browser when meikipop starts.")
         core_layout.addRow("Open Texthooker Page on Start:", self.open_texthooker_check)
 
+        self.ocr_threads_spin = QSpinBox()
+        self.ocr_threads_spin.setRange(0, max(os.cpu_count() or 1, config.ocr_threads))
+        self.ocr_threads_spin.setSpecialValueText("All cores")
+        self.ocr_threads_spin.setValue(config.ocr_threads)
+        self.ocr_threads_spin.setToolTip(
+            "How many CPU threads meikiocr (local) uses.\nFewer keep the computer cooler, but a scan takes longer.")
+        core_layout.addRow("OCR CPU Threads:", self.ocr_threads_spin)
+
         if IS_WINDOWS:
             self.magpie_check = QCheckBox()
             self.magpie_check.setChecked(config.magpie_compatibility)
@@ -172,7 +181,7 @@ class SettingsDialog(QDialog):
         self.auto_scan_interval_spin.setValue(config.auto_scan_interval_seconds)
         self.auto_scan_interval_spin.setSuffix(" s")
         self.auto_scan_interval_spin.setToolTip(
-            "Prevents auto ocr to occur with a high frequency\nCan reduce system load, but worsens perceived latency")
+            "The pause after each scan, before the next one can start\nCan reduce system load, but worsens perceived latency")
         auto_layout.addRow(self.auto_scan_interval_spin_label, self.auto_scan_interval_spin)
 
         self.auto_scan_no_hotkey_check_label = QLabel("Show Popup without Hotkey:")
@@ -1002,8 +1011,12 @@ class SettingsDialog(QDialog):
             return
         # Update OCR Provider
         selected_provider = self.ocr_provider_combo.currentText()
+        threads_changed = self.ocr_threads_spin.value() != config.ocr_threads
+        config.ocr_threads = self.ocr_threads_spin.value()
         if selected_provider != config.ocr_provider:
             self.ocr_processor.switch_provider(selected_provider)
+        elif threads_changed and selected_provider == 'meikiocr (local)':
+            self.ocr_processor.switch_provider(selected_provider, reload=True)
 
         # Update all other config values
         config.hotkey = self.hotkey_combo.currentText()

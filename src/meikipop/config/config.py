@@ -45,6 +45,7 @@ class Config:
             'texthooker_url': 'https://anacreondjt.gitlab.io/texthooker.html',
             'glens_low_bandwidth': False,
             'ocr_provider': 'meikiocr (local)',
+            'ocr_threads': 2,  # 0: all cores
             'auto_scan_mode': True,
             'auto_scan_mode_lookups_without_hotkey': True,
             'auto_scan_interval_seconds': 0.5,

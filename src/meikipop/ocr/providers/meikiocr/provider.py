@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 from typing import List, Optional
 
@@ -6,9 +7,11 @@ import numpy as np
 from PIL import Image
 
 # Import the MeikiOCR library
+import meikiocr.ocr as meikiocr_module
 from meikiocr import MeikiOCR
 
 # Import the "contract" classes from your application's interface
+from meikipop.config.config import config
 from meikipop.ocr.interface import BoundingBox, OcrProvider, Paragraph, Word
 from meikipop.ocr.providers.postprocessing import group_lines_into_paragraphs
 
@@ -20,6 +23,33 @@ DET_CONFIDENCE_THRESHOLD = 0.5
 REC_CONFIDENCE_THRESHOLD = 0.1
 
 JAPANESE_REGEX = re.compile(r'[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]')
+
+
+class _OrtWithThreads:
+    """onnxruntime as meikiocr sees it, with a limit for the CPU threads of a session."""
+
+    def __init__(self, ort, threads: int):
+        self._ort, self._threads = ort, threads
+
+    def __getattr__(self, name):
+        return getattr(self._ort, name)
+
+    def SessionOptions(self):
+        options = self._ort.SessionOptions()
+        options.intra_op_num_threads = self._threads
+        return options
+
+
+def create_client(threads: int) -> MeikiOCR:
+    """meikiocr has no setting for threads and would use every core, which heats up laptops."""
+    ort = getattr(meikiocr_module, 'ort', None)
+    if threads <= 0 or ort is None:
+        return MeikiOCR()
+    meikiocr_module.ort = _OrtWithThreads(ort, min(threads, os.cpu_count() or 1))
+    try:
+        return MeikiOCR()
+    finally:
+        meikiocr_module.ort = ort
 
 
 class MeikiOcrProvider(OcrProvider):
@@ -37,7 +67,7 @@ class MeikiOcrProvider(OcrProvider):
         logger.info(f"initializing {self.NAME} provider...")
         self.ocr_client = None
         try:
-            self.ocr_client = MeikiOCR()
+            self.ocr_client = create_client(config.ocr_threads)
             logger.info(f"{self.NAME} initialized successfully, running on: {self.ocr_client.active_provider}")
 
         except Exception as e:

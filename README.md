@@ -183,7 +183,7 @@ hooking puts a dll into the game. **never do this with online games that have an
 
 ## anki cards
 
-press **ctrl+alt+a** while the popup shows a word, or up to ten seconds after it closed, to make an anki card of it. the card can have the word, its reading, the definition, the sentence, the frequency and the audio.
+press **shift+alt+a** while the popup shows a word, or up to ten seconds after it closed, to make an anki card of it. the card can have the word, its reading, the definition, the sentence, the frequency and the audio.
 
 1. install the [ankiconnect](https://ankiweb.net/shared/info/2055492159) add-on and keep anki open.
 2. under *settings → anki*, choose a deck and a note type, and check what goes into each field. japanese and chinese have their own settings.

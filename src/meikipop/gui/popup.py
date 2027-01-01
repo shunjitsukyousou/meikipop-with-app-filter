@@ -23,8 +23,9 @@ if IS_MACOS:
 
 logger = logging.getLogger(__name__)
 
-# The Anki hotkey still takes the last word this long after the popup closed
-LAST_WORD_S = 10.0
+# The Anki hotkey arrives from another thread, so the popup may have closed just before.
+# Keep this short: shift+a also types a capital A.
+LAST_WORD_S = 0.3
 
 
 class Popup(QWidget):
@@ -476,7 +477,7 @@ class Popup(QWidget):
         self.is_visible = True
 
     def last_word(self):
-        """(entry, the line it is in) of the word that is shown, or was until a moment ago. Else (None, '')."""
+        """(entry, the line it is in) of the word that is shown, or was an instant ago. Else (None, '')."""
         if self._last_word and time.monotonic() - self._last_word[2] <= LAST_WORD_S:
             return self._last_word[:2]
         return None, ''

@@ -566,8 +566,8 @@ class SettingsDialog(QDialog):
             hotkey_layout.addRow("Hook Focused Game:", self.hook_hotkey_edit)
 
         self.anki_hotkey_edit = HotkeyEdit(config.anki_hotkey, allow_keys=IS_WINDOWS)
-        self.anki_hotkey_edit.setToolTip("Makes an Anki card of the word in the popup. Also works for a few seconds "
-                                         "after the popup closed. Set up the deck under Anki first.")
+        self.anki_hotkey_edit.setToolTip("Makes an Anki card of the word in the popup. Does nothing without "
+                                         "a popup. Set up the deck under Anki first.")
         self.anki_hotkey_edit.changed.connect(self._check_hotkey_conflicts)
         hotkey_layout.addRow("Add to Anki:", self.anki_hotkey_edit)
 

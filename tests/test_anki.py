@@ -142,9 +142,10 @@ def test_says_when_anki_is_closed_or_nothing_is_set_up(app, monkeypatch):
     messages = []
     maker = CardMaker(MagicMock())
     maker.message.connect(lambda *m: messages.append(m))
-    maker.add(None, '')
+    maker.add(None, '')  # the keys were typed without a popup
+    assert messages == []
     maker.add(entry(), '')
-    assert 'Show a word' in messages[0][0] and 'Choose a deck' in messages[1][0]
+    assert 'Choose a deck' in messages[0][0]
 
 
 def test_settings_tab_keeps_each_language_apart(app, anki, monkeypatch):
@@ -164,3 +165,24 @@ def test_settings_tab_keeps_each_language_apart(app, anki, monkeypatch):
     assert NoteSettings.load(config.anki_note_japanese) == NoteSettings('100% Kanji', 'Lapis', guess_fields(LAPIS))
     assert NoteSettings.load(config.anki_note_chinese) == NoteSettings('Gone', 'Old', {'X': 'word'})
     tab.close()
+
+
+def test_hotkey_takes_the_word_only_while_the_popup_shows_it(app, monkeypatch):
+    popup_module = pytest.importorskip('meikipop.gui.popup', exc_type=ImportError)
+    from meikipop.ocr.hit import Hit
+    now = [100.0]
+    monkeypatch.setattr(popup_module.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(config, 'audio_mode', 'off')
+    monkeypatch.setattr(config, 'copy_lookup_to_clipboard', False)
+    keys = MagicMock()
+    keys.is_virtual_hotkey_down.return_value = True
+    popup = popup_module.Popup(MagicMock(), keys)
+    popup.timer.stop()
+    assert popup.last_word() == (None, '')
+    popup.set_latest_data([entry()], '食べる', Hit('私は食べる', 2))
+    popup.process_latest_data_loop()
+    assert popup.last_word() == (entry(), '私は食べる')
+    keys.is_virtual_hotkey_down.return_value = False
+    now[0] += 1
+    popup.process_latest_data_loop()
+    assert popup.last_word() == (None, '')

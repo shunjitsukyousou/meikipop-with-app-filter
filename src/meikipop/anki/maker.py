@@ -24,8 +24,7 @@ class CardMaker(QObject):
         """Call from the GUI thread. The outcome arrives as a message."""
         language = config.language
         if entry is None:
-            self.message.emit("Show a word in the popup first, then press the Anki hotkey.", True)
-            return
+            return  # no popup: the keys were probably typed as text
         settings = NoteSettings.load(getattr(config, f'anki_note_{language}'))
         if not settings.is_complete:
             self.message.emit(f"Choose a deck and a note type for {LANGUAGES[language]} in Settings → Anki first.",

@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QFileDialog, QMessageBox, QProgressDialog, QWidget,
                              QAbstractSpinBox, QFrame, QScrollArea)
 
 from meikipop.dictionary.lookup import Lookup
-from meikipop.config.config import config, APP_NAME, IS_WINDOWS, LANGUAGES
+from meikipop.config.config import config, APP_NAME, APP_VERSION, IS_WINDOWS, LANGUAGES
 from meikipop.gui.dictionary_manager import DictionaryManagerWidget
 from meikipop.gui.games_tab import GamesTab
 from meikipop.gui.hotkey_edit import HotkeyEdit
@@ -22,6 +22,7 @@ from meikipop.gui.popup import Popup
 from meikipop.gui.words_tab import WordsTab
 from meikipop.ocr.ocr import OcrProcessor
 from meikipop.utils.foreground_app import list_visible_applications
+from meikipop.utils.version import commit
 
 THEMES = {
     "Nazeka": {
@@ -65,7 +66,8 @@ class SettingsDialog(QDialog):
         self.lookup = lookup
         self.reading = reading
 
-        self.setWindowTitle(f"{APP_NAME} Settings")
+        build = f" ({commit()})" if commit() else ""
+        self.setWindowTitle(f"{APP_NAME} Settings – {APP_VERSION}{build}")
         self.setWindowIcon(QIcon("icon.ico"))
         self.setMinimumSize(480, 320)  # smaller than the content, the tabs scroll
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)

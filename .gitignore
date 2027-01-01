@@ -11,6 +11,7 @@ env/
 # Build artifacts
 dist/
 build/
+src/meikipop/_build.py
 
 # IDE folders
 .vscode/

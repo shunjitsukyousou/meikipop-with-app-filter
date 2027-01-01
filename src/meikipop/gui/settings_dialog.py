@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (QFileDialog, QMessageBox, QProgressDialog, QWidget,
 from meikipop.dictionary.lookup import Lookup
 from meikipop.config.config import config, APP_NAME, APP_VERSION, IS_WINDOWS, LANGUAGES
 from meikipop.gui.dictionary_manager import DictionaryManagerWidget
+from meikipop.gui.anki_tab import AnkiTab
 from meikipop.gui.games_tab import GamesTab
 from meikipop.gui.hotkey_edit import HotkeyEdit
 from meikipop.gui.audio import (AUDIO_MODES, AUDIO_SOURCES, voice_config_key, DEFAULT_KOKORO_PARENT)
@@ -515,6 +516,7 @@ class SettingsDialog(QDialog):
 
         self.audio_test_button = QPushButton("Play Sample")
         self.audio_test_button.clicked.connect(self._play_audio_sample)
+        self.popup_window.audio.problem.connect(self._on_audio_problem)
         audio_layout.addRow("", self.audio_test_button)
 
         audio_group.setLayout(audio_layout)
@@ -563,6 +565,12 @@ class SettingsDialog(QDialog):
         if IS_WINDOWS:
             hotkey_layout.addRow("Hook Focused Game:", self.hook_hotkey_edit)
 
+        self.anki_hotkey_edit = HotkeyEdit(config.anki_hotkey, allow_keys=IS_WINDOWS)
+        self.anki_hotkey_edit.setToolTip("Makes an Anki card of the word in the popup. Also works for a few seconds "
+                                         "after the popup closed. Set up the deck under Anki first.")
+        self.anki_hotkey_edit.changed.connect(self._check_hotkey_conflicts)
+        hotkey_layout.addRow("Add to Anki:", self.anki_hotkey_edit)
+
         hotkey_group.setLayout(hotkey_layout)
         self.tab_hotkeys_layout.addWidget(hotkey_group)
         hint = QLabel("Click a field and press the key combination. Esc cancels, ✕ disables the hotkey."
@@ -579,6 +587,7 @@ class SettingsDialog(QDialog):
 
         self.tab_games = GamesTab(reading, self.form_layouts)
         self.tab_words = WordsTab(reading.words, config.language)
+        self.tab_anki = AnkiTab(config.language, self.form_layouts)
 
         # Add tabs to main layout
         self._add_tab(self.tab_general, "General")
@@ -587,6 +596,7 @@ class SettingsDialog(QDialog):
         self._add_tab(self.tab_games, "Games")
         self._add_tab(self.tab_words, "Frequent Words")
         self._add_tab(self.tab_audio, "Audio")
+        self._add_tab(self.tab_anki, "Anki")
         self._add_tab(self.tab_content, "Popup Content")
         self._add_tab(self.tab_appearance, "Popup Appearance")
         main_layout.addWidget(self.tabs)
@@ -705,6 +715,7 @@ class SettingsDialog(QDialog):
         self._load_font_for_language(language)
         self.dict_manager.set_language(language)
         self.tab_words.set_language(language)
+        self.tab_anki.set_language(language)
         self._update_language_texts()
         self._refresh_voice_combo()
 
@@ -868,15 +879,29 @@ class SettingsDialog(QDialog):
         saved = {k: getattr(config, k) for k in keys}
         self._apply_audio_values()
         try:
-            self.popup_window.audio.play_entry(sample, language)
+            self.popup_window.audio.play_entry(sample, language, report=True)
         finally:
             for k, v in saved.items():
                 setattr(config, k, v)
+
+    def _on_audio_problem(self, text: str, needs_kokoro: bool):
+        """The sample could not be played with the chosen source."""
+        box = QMessageBox(QMessageBox.Icon.Warning, "Audio Source Not Available", text, parent=self)
+        download = None
+        if needs_kokoro:
+            download = box.addButton("Download Kokoro (350 MB)", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if download is not None and box.clickedButton() is download:
+            self._download_kokoro()
 
     def _on_dicts_changed(self):
         self._dicts_changed = True
 
     def _on_finished(self, _result):
+        self.popup_window.audio.problem.disconnect(self._on_audio_problem)
+        if self._language_changed:
+            self.popup_window.forget_last_word()
         if self._dicts_changed or self._language_changed:
             self.tray_icon.reload_dictionaries()
         if self._language_changed:
@@ -941,6 +966,7 @@ class SettingsDialog(QDialog):
             "Switch Language": self.language_hotkey_edit.hotkey().strip().lower(),
             "Play Word Audio": self.audio_hotkey_edit.hotkey().strip().lower(),
             "Hook Focused Game": self.hook_hotkey_edit.hotkey().strip().lower(),
+            "Add to Anki": self.anki_hotkey_edit.hotkey().strip().lower(),
         }
         if self.audio_mode_combo.currentData() != 'hotkey':
             hotkeys.pop("Play Word Audio")
@@ -950,7 +976,7 @@ class SettingsDialog(QDialog):
             for b in names[i + 1:]:
                 if hotkeys[a] and hotkeys[a] == hotkeys[b]:
                     problems.append(f"“{a}” and “{b}” use the same keys ({hotkeys[a]}).")
-        for name in ("Switch Language", "Hook Focused Game"):
+        for name in ("Switch Language", "Hook Focused Game", "Add to Anki"):
             if hotkeys[name] and all(part in ('ctrl', 'shift', 'alt', 'windows') for part in hotkeys[name].split('+')):
                 problems.append(f"“{name}” is only modifier keys, so it will also fire whenever you use them in "
                                 f"other shortcuts. A combination with a letter is safer.")
@@ -1049,7 +1075,9 @@ class SettingsDialog(QDialog):
         config.language_hotkey = self.language_hotkey_edit.hotkey().strip().lower()
         config.hook_hotkey = self.hook_hotkey_edit.hotkey().strip().lower()
         self.tab_games.save()
+        config.anki_hotkey = self.anki_hotkey_edit.hotkey().strip().lower()
         self.tab_words.save()
+        self.tab_anki.save()
         self._apply_audio_values()
         if config.audio_mode != 'off' and config.audio_source in ('kokoro', 'jpod101') \
                 and kokoro.model_ready(self._effective_model_dir()):

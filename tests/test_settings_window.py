@@ -57,3 +57,30 @@ def test_wheel_does_not_change_a_field_that_was_not_clicked(dialog):
         center, spin.mapToGlobal(center), QPoint(), QPoint(0, 120), Qt.MouseButton.NoButton,
         Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
     assert spin.value() == before
+
+
+def test_play_sample_shows_what_is_missing(monkeypatch):
+    from PyQt6.QtCore import QObject, pyqtSignal
+    from PyQt6.QtWidgets import QMessageBox
+
+    class Audio(QObject):
+        problem = pyqtSignal(str, bool)
+
+        def play_entry(self, entry, language, report):
+            self.problem.emit("The model is missing.", report)
+
+        def available_voices(self, language):
+            return []
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841 (keeps it alive)
+    ocr, popup, reading, shown = MagicMock(), MagicMock(), MagicMock(), []
+    ocr.available_providers, reading.tracker.last_result, popup.audio = {'meikiocr (local)': None}, '', Audio()
+    reading.games.all.return_value = []
+    monkeypatch.setattr(QMessageBox, 'exec', lambda box: shown.append((box.text(), len(box.buttons()))))
+    window = SettingsDialog(ocr, popup, MagicMock(), MagicMock(), MagicMock(), reading)
+    window.show()
+    window.audio_test_button.click()
+    assert shown == [("The model is missing.", 2)]
+    window.close()
+    popup.audio.problem.emit("closed", False)
+    assert len(shown) == 1

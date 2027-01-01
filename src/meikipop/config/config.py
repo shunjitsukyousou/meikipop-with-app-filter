@@ -69,7 +69,11 @@ class Config:
             'count_characters': True,
             'tracker_sync': False,
             'tracker_url': 'http://127.0.0.1:3000',
-            'frequent_words': False
+            'frequent_words': False,
+            'anki_url': 'http://127.0.0.1:8765',
+            'anki_hotkey': 'ctrl+alt+a' if IS_WINDOWS else '',
+            'anki_note_japanese': '',  # JSON, see anki/cards.py
+            'anki_note_chinese': ''
         },
         'Theme': {
             'theme_name': 'Nazeka',

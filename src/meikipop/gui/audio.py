@@ -18,10 +18,11 @@ import os
 import threading
 import time
 import urllib.parse
+from dataclasses import dataclass
 
 from PyQt6.QtCore import QObject, QUrl, pyqtSignal, QLocale
 
-from meikipop.config.config import config
+from meikipop.config.config import config, LANGUAGES
 from meikipop.dictionary.lookup import DictionaryEntry
 from meikipop.tts import kokoro
 from meikipop.utils.paths import paths
@@ -86,6 +87,26 @@ def _is_godan_u_verb(entry) -> bool:
     return any(p.startswith('v5u') for s in (entry.senses or []) for p in s.get('pos', []))
 
 
+@dataclass(frozen=True)
+class AudioSettings:
+    """
+    The settings of one request. They are copied, because the request ends in another thread, and by then
+    Play Sample has put the saved settings back.
+    """
+    source: str
+    volume: int
+    speed: float
+    model_dir: str
+    kokoro_voice: str
+    tts_voice: str
+
+    @classmethod
+    def of(cls, language: str) -> 'AudioSettings':
+        return cls(config.audio_source, config.audio_volume, float(config.kokoro_speed), kokoro_model_dir(),
+                   getattr(config, voice_config_key(language, 'kokoro'), '') or kokoro.DEFAULT_VOICES[language],
+                   getattr(config, voice_config_key(language, 'tts'), '') or '')
+
+
 class _KokoroWorker:
     """Background thread that owns the Kokoro engine. Only the newest request is synthesized."""
 
@@ -95,6 +116,7 @@ class _KokoroWorker:
         self._job = None
         self._engine = None
         self._engine_dir = None
+        self._engine_lock = threading.Lock()  # cards use the engine from another thread
         self.load_error = None
         threading.Thread(target=self._run, daemon=True, name="KokoroTTS").start()
 
@@ -104,10 +126,9 @@ class _KokoroWorker:
             self._cond.notify()
 
     def preload(self):
-        self.submit(('preload',))
+        self.submit(('preload', kokoro_model_dir()))
 
-    def _get_engine(self):
-        model_dir = kokoro_model_dir()
+    def _get_engine(self, model_dir):
         if self._engine is None or self._engine_dir != model_dir:
             self._engine = None
             if not kokoro.model_ready(model_dir):
@@ -118,6 +139,21 @@ class _KokoroWorker:
             logger.info(f"Kokoro voice loaded in {time.perf_counter() - t0:.1f}s from '{model_dir}'.")
         return self._engine
 
+    def file(self, text, language, settings: AudioSettings, keep_final_u) -> str | None:
+        """The WAV file of `text`, made now if it isn't in the cache. None if nothing in it can be read."""
+        voice, speed = settings.kokoro_voice, settings.speed
+        os.makedirs(AUDIO_CACHE_DIR, exist_ok=True)
+        name = hashlib.sha1(f"kokoro|{language}|{voice}|{speed}|{keep_final_u}|{text}".encode()).hexdigest()
+        path = os.path.join(AUDIO_CACHE_DIR, f"kokoro_{name}.wav")
+        with self._engine_lock:
+            if not os.path.exists(path):
+                engine = self._get_engine(settings.model_dir)
+                samples = engine.synthesize(text, language, voice, speed, keep_final_u)
+                if not len(samples):
+                    return None
+                kokoro.write_wav(path, samples, engine.sample_rate)
+        return path
+
     def _run(self):
         while True:
             with self._cond:
@@ -126,34 +162,28 @@ class _KokoroWorker:
                 job, self._job = self._job, None
             try:
                 if job[0] == 'preload':
-                    self._get_engine()
+                    with self._engine_lock:
+                        self._get_engine(job[1])
                     self.load_error = None
                     continue
-                _, request_id, text, language, voice, speed, keep_final_u, fallback_text = job
-                os.makedirs(AUDIO_CACHE_DIR, exist_ok=True)
-                name = hashlib.sha1(f"kokoro|{language}|{voice}|{speed}|{keep_final_u}|{text}".encode()).hexdigest()
-                path = os.path.join(AUDIO_CACHE_DIR, f"kokoro_{name}.wav")
-                if not os.path.exists(path):
-                    engine = self._get_engine()
-                    samples = engine.synthesize(text, language, voice, speed, keep_final_u)
-                    if not len(samples):
-                        self._on_result(request_id, None, fallback_text, language)
-                        continue
-                    kokoro.write_wav(path, samples, engine.sample_rate)
+                _, request_id, text, language, settings, keep_final_u = job
+                path = self.file(text, language, settings, keep_final_u)
                 self.load_error = None
-                self._on_result(request_id, path, fallback_text, language)
+                self._on_result(request_id, path, text, language)
             except Exception as e:
                 self.load_error = str(e)
                 logger.warning(f"Kokoro voice failed: {e}")
                 if job[0] != 'preload':
-                    self._on_result(job[1], None, job[7], job[3])
+                    self._on_result(job[1], None, job[2], job[3])
 
 
 class WordAudioPlayer(QObject):
+    # Play Sample: what is wrong, whether installing Kokoro helps
+    problem = pyqtSignal(str, bool)
     # request id, file path or None, text for the system-voice fallback, language
     _audio_ready = pyqtSignal(int, object, str, str)
-    # request id, entry, language, file path or None (JapanesePod101)
-    _jpod_ready = pyqtSignal(int, object, str, object)
+    # request id, entry, language, file path or None, error (JapanesePod101)
+    _jpod_ready = pyqtSignal(int, object, str, object, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -162,6 +192,8 @@ class WordAudioPlayer(QObject):
         self._media_player = None
         self._audio_output = None
         self._request_id = 0
+        self._reported_id = None  # the request whose problems are shown to the user
+        self._settings = AudioSettings.of(config.language)  # of the newest request
         self._jpod_cache: dict[tuple, str | None] = {}
         self._kokoro = None
 
@@ -203,6 +235,7 @@ class WordAudioPlayer(QObject):
             self._audio_output = QAudioOutput(self)
             self._media_player = QMediaPlayer(self)
             self._media_player.setAudioOutput(self._audio_output)
+            self._media_player.errorOccurred.connect(self._on_player_error)
         return self._media_player
 
     def available_voices(self, language: str) -> list[str]:
@@ -230,7 +263,7 @@ class WordAudioPlayer(QObject):
     def _select_voice(self, tts, language: str) -> bool:
         """Point the system TTS engine at a voice for `language`. False if none is installed."""
         wanted = LANGUAGE_LOCALES.get(language)
-        preferred = getattr(config, voice_config_key(language, 'tts'), '') or ''
+        preferred = self._settings.tts_voice
         candidates = []
         for loc in tts.availableLocales():
             if loc.language() != wanted:
@@ -276,17 +309,20 @@ class WordAudioPlayer(QObject):
             self._last_auto_key = key
             self.play_entry(entry)
 
-    def play_entry(self, entry, language: str | None = None):
+    def play_entry(self, entry, language: str | None = None, report: bool = False):
+        """With `report`, the signal `problem` tells when the chosen source isn't available."""
         if entry is None:
             return
         language = language or config.language
         self.stop()
         request_id = self._request_id
+        self._reported_id = request_id if report else None
+        self._settings = AudioSettings.of(language)
 
-        if language == 'japanese' and config.audio_source == 'jpod101':
+        if language == 'japanese' and self._settings.source == 'jpod101':
             key = (entry.written_form, entry.reading or '')
             if key in self._jpod_cache:
-                self._on_jpod_ready(request_id, entry, language, self._jpod_cache[key])
+                self._on_jpod_ready(request_id, entry, language, self._jpod_cache[key], '')
             else:
                 threading.Thread(target=self._download_jpod, args=(request_id, entry, language),
                                  daemon=True, name="AudioDownload").start()
@@ -302,7 +338,7 @@ class WordAudioPlayer(QObject):
         if not self._select_voice(tts, language):
             logger.warning(f"No system text-to-speech voice installed for {language}.")
             return False
-        tts.setVolume(config.audio_volume / 100.0)
+        tts.setVolume(self._settings.volume / 100.0)
         tts.say(text)
         return True
 
@@ -317,21 +353,40 @@ class WordAudioPlayer(QObject):
             return reading or written  # kana gives the correct pronunciation
         return written  # pinyin would be read out letter by letter
 
-    def _play_generated(self, entry, language, request_id):
-        text = self._speech_text(entry, language)
-        use_kokoro = config.audio_source in ('kokoro', 'jpod101') and kokoro_ready()
-        if use_kokoro and language == 'japanese' and _has_kanji(text):
-            use_kokoro = False  # Kokoro needs kana; no reading available
-        if use_kokoro:
-            voice = getattr(config, voice_config_key(language, 'kokoro'), '') or kokoro.DEFAULT_VOICES[language]
-            keep_final_u = language == 'japanese' and _is_godan_u_verb(entry)
-            self._kokoro_worker().submit(('say', request_id, text, language, voice,
-                                          float(config.kokoro_speed), keep_final_u, text))
-            return
-        if config.audio_source in ('kokoro', 'jpod101') and not kokoro_ready():
+    def _report(self, request_id, text: str, needs_kokoro: bool = False):
+        if text and request_id == self._reported_id:
+            self._reported_id = None
+            self.problem.emit(text, needs_kokoro)
+
+    def _speak_instead(self, text, language, request_id, reason: str, needs_kokoro: bool = False):
+        """The chosen source failed: use the system voice, and say why."""
+        if self.speak(text, language):
+            reason += " The system voice was used instead."
+        else:
+            reason += f" There is no {LANGUAGES[language]} system voice either, so nothing was played."
+        self._report(request_id, reason, needs_kokoro)
+
+    def _play_generated(self, entry, language, request_id, reason: str = ''):
+        """`reason`: why JapanesePod101 was not used, if it should have been."""
+        text, settings = self._speech_text(entry, language), self._settings
+        if settings.source == 'tts':
+            if not self.speak(text, language):
+                self._report(request_id, f"No {LANGUAGES[language]} system voice is installed, so nothing was "
+                                         f"played. Use the Kokoro AI voice instead.")
+        elif not kokoro.model_ready(settings.model_dir):
             logger.warning("Kokoro voice selected but its model isn't installed "
                            "(Settings > Audio). Trying the system voice instead.")
-        self.speak(text, language)
+            self._speak_instead(text, language, request_id,
+                                f"{reason} The Kokoro voice model is not installed.".strip(), True)
+        elif language == 'japanese' and _has_kanji(text):
+            self.speak(text, language)  # Kokoro needs kana; no reading available
+        else:
+            self._report(request_id, reason and f"{reason} The Kokoro voice is used instead.")
+            self._kokoro_worker().submit(('say', request_id, text, language, settings, self._keeps_u(entry, language)))
+
+    @staticmethod
+    def _keeps_u(entry, language) -> bool:
+        return language == 'japanese' and _is_godan_u_verb(entry)
 
     def _on_audio_ready(self, request_id, path, fallback_text, language):
         if request_id != self._request_id:
@@ -339,56 +394,122 @@ class WordAudioPlayer(QObject):
         if path:
             self._play_file(path, fallback_text, language)
         else:
-            self.speak(fallback_text, language)
+            error = self.kokoro_error()
+            self._speak_instead(fallback_text, language, request_id,
+                                f"The Kokoro voice failed: {error}" if error else "Kokoro cannot read this word.")
+
+    # ── files for Anki cards ─────────────────────────────────────────────────
+    def file_maker(self, entry, language: str):
+        """
+        Call in the GUI thread. Gives a function for a worker thread that returns (audio file or None,
+        why there is none). The system voice makes no files, so Kokoro and JapanesePod101 stand in for it
+        and for each other.
+        """
+        settings = AudioSettings.of(language)
+        text, keep_final_u = self._speech_text(entry, language), self._keeps_u(entry, language)
+        has_kokoro = kokoro.model_ready(settings.model_dir)
+        worker = self._kokoro_worker() if has_kokoro else None
+
+        def from_kokoro():
+            if worker is None:
+                return None, "The Kokoro voice model is not installed (Settings → Audio)."
+            if language == 'japanese' and _has_kanji(text):
+                return None, "The dictionary has no reading of this word for Kokoro."
+            try:
+                path = worker.file(text, language, settings, keep_final_u)
+                return path, '' if path else "Kokoro cannot read this word."
+            except Exception as e:
+                logger.warning(f"Kokoro voice failed: {e}")
+                return None, f"The Kokoro voice failed: {e}"
+
+        def from_jpod():
+            if language != 'japanese':
+                return None, ''
+            try:
+                path = self._jpod_file(entry.written_form, entry.reading or '')
+                return path, '' if path else "JapanesePod101 has no recording of this word."
+            except Exception as e:
+                logger.warning(f"JapanesePod101 audio failed for {entry.written_form}: {e}")
+                return None, "JapanesePod101 could not be reached."
+
+        sources = [from_jpod, from_kokoro] if settings.source == 'jpod101' else [from_kokoro, from_jpod]
+
+        def make():
+            problems = []
+            for source in sources:
+                path, problem = source()
+                if path:
+                    return path, ''
+                problems.append(problem)
+            return None, ' '.join(filter(None, problems))
+
+        return make
 
     # ── JapanesePod101 ───────────────────────────────────────────────────────
+    @staticmethod
+    def _jpod_file(written: str, reading: str) -> str | None:
+        """The recording, downloaded if it isn't in the cache. None if there is none for this word."""
+        import requests
+        os.makedirs(AUDIO_CACHE_DIR, exist_ok=True)
+        name = hashlib.sha1(f"jpod101|{written}|{reading}".encode('utf-8')).hexdigest()
+        cached = os.path.join(AUDIO_CACHE_DIR, name + '.mp3')
+        missing_marker = cached + '.missing'
+        if os.path.exists(cached):
+            return cached
+        if os.path.exists(missing_marker):
+            return None
+        params = {'kanji': written}
+        if reading:
+            params['kana'] = reading
+        resp = requests.get(JPOD_URL.format(query=urllib.parse.urlencode(params)), timeout=5)
+        resp.raise_for_status()
+        data = resp.content
+        if (data and len(data) != JPOD_MISSING_SIZE
+                and hashlib.sha256(data).hexdigest() != JPOD_MISSING_SHA256):
+            # its own name per thread: a card and the popup may fetch the same word at once
+            part = f"{cached}.{threading.get_ident()}.part"
+            with open(part, 'wb') as f:
+                f.write(data)
+            os.replace(part, cached)
+            return cached
+        open(missing_marker, 'w').close()
+        return None
+
     def _download_jpod(self, request_id, entry, language):
         written, reading = entry.written_form, entry.reading or ''
-        key = (written, reading)
-        path = None
+        path, error = None, ''
         try:
-            import requests
-            os.makedirs(AUDIO_CACHE_DIR, exist_ok=True)
-            name = hashlib.sha1(f"jpod101|{written}|{reading}".encode('utf-8')).hexdigest()
-            cached = os.path.join(AUDIO_CACHE_DIR, name + '.mp3')
-            missing_marker = cached + '.missing'
-            if os.path.exists(cached):
-                path = cached
-            elif not os.path.exists(missing_marker):
-                params = {'kanji': written}
-                if reading:
-                    params['kana'] = reading
-                resp = requests.get(JPOD_URL.format(query=urllib.parse.urlencode(params)), timeout=5)
-                resp.raise_for_status()
-                data = resp.content
-                if (data and len(data) != JPOD_MISSING_SIZE
-                        and hashlib.sha256(data).hexdigest() != JPOD_MISSING_SHA256):
-                    with open(cached, 'wb') as f:
-                        f.write(data)
-                    path = cached
-                else:
-                    open(missing_marker, 'w').close()
-            self._jpod_cache[key] = path
+            path = self._jpod_file(written, reading)
+            self._jpod_cache[(written, reading)] = path
         except Exception as e:
             # network trouble: don't cache, just use the generated voice this time
             logger.warning(f"JapanesePod101 audio failed for {written}: {e}")
-        self._jpod_ready.emit(request_id, entry, language, path)
+            error = "JapanesePod101 could not be reached."
+        self._jpod_ready.emit(request_id, entry, language, path, error)
 
-    def _on_jpod_ready(self, request_id, entry, language, path):
+    def _on_jpod_ready(self, request_id, entry, language, path, error):
         if request_id != self._request_id:
             return
         if path:
             self._play_file(path, self._speech_text(entry, language), language)
         else:
-            self._play_generated(entry, language, request_id)
+            self._play_generated(entry, language, request_id, error)
+
+    def _on_player_error(self, _error, text: str):
+        logger.warning(f"Could not play the audio file: {text}")
+        self._report(self._request_id, f"The audio file could not be played: {text}")
 
     def _play_file(self, path, fallback_text, language):
         try:
+            from PyQt6.QtMultimedia import QMediaDevices
             player = self._get_media_player()
-            self._audio_output.setVolume(config.audio_volume / 100.0)
+            if QMediaDevices.defaultAudioOutput().isNull():
+                self._report(self._request_id, "This computer has no audio output device, so nothing was played.")
+                return
+            self._audio_output.setVolume(self._settings.volume / 100.0)
             player.setSource(QUrl())  # force a reload even when the same file plays twice
             player.setSource(QUrl.fromLocalFile(path))
             player.play()
         except Exception as e:
             logger.warning(f"Could not play audio file, using the system voice instead: {e}")
-            self.speak(fallback_text, language)
+            self._speak_instead(fallback_text, language, self._request_id, f"The audio file could not be played: {e}.")

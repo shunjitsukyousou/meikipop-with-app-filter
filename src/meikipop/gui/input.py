@@ -159,6 +159,10 @@ class InputLoop(threading.Thread):
         # Called from this thread when the hook hotkey is pressed
         self.on_hook_hotkey = None
         self._hook_hotkey_was_pressed = False
+        self.anki_keyboard_controller = self._make_controller(config.anki_hotkey)
+        # Called from this thread when the Anki hotkey is pressed
+        self.on_anki_hotkey = None
+        self._anki_hotkey_was_pressed = False
 
     @staticmethod
     def _make_controller(hotkey_str):
@@ -201,6 +205,16 @@ class InputLoop(threading.Thread):
             self.on_hook_hotkey()
         self._hook_hotkey_was_pressed = pressed
 
+    def _poll_anki_hotkey(self):
+        controller = self.anki_keyboard_controller
+        if controller is None:
+            return
+        pressed = controller.is_hotkey_pressed()
+        if pressed and not self._anki_hotkey_was_pressed and self.on_anki_hotkey and config.is_enabled:
+            logger.info(f"Input: Anki hotkey '{config.anki_hotkey}' pressed.")
+            self.on_anki_hotkey()
+        self._anki_hotkey_was_pressed = pressed
+
     def is_audio_hotkey_pressed(self) -> bool:
         controller = self.audio_keyboard_controller
         if controller is None:
@@ -219,6 +233,7 @@ class InputLoop(threading.Thread):
             try:
                 self._poll_language_hotkey()  # works while paused too
                 self._poll_hook_hotkey()
+                self._poll_anki_hotkey()
             except Exception:
                 logger.exception("Hotkey check failed.")
             if not config.is_enabled:
@@ -285,6 +300,7 @@ class InputLoop(threading.Thread):
         self.audio_keyboard_controller = self._make_controller(config.audio_hotkey)
         self.language_keyboard_controller = self._make_controller(config.language_hotkey)
         self.hook_keyboard_controller = self._make_controller(config.hook_hotkey)
+        self.anki_keyboard_controller = self._make_controller(config.anki_hotkey)
 
     @staticmethod
     def get_mouse_pos():

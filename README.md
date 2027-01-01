@@ -22,9 +22,8 @@ meikipop is designed to do one thing and do it exceptionally well: provide fast,
 
 it is heavily inspired by the philosophy of [Nazeka](https://github.com/wareya/nazeka), a fantastic browser-based popup dictionary, and aims to bring that seamless experience to the entire desktop. it also draws inspiration from the ocr architecture of [owocr](https://github.com/AuroraWright/owocr/tree/master/owocr).
 
-to maintain this focus, there are a few things meikipop is **not**:
+to maintain this focus, there is one thing meikipop is **not**:
 
-*   **it is not an srs-mining tool.** meikipop does not include functionality to automatically create flashcards for programs like anki.
 *   **it is not a multi-dictionary tool.** while meikipops lets you import yomitan dictionaries, it is designed to run best with a single, semi-custom jmdict+kanjidic dictionary. 
 
 ## installation
@@ -181,6 +180,16 @@ hooking puts a dll into the game. **never do this with online games that have an
 ## frequent words
 
 *settings → frequent words* can remember the words you look up, with the number of days and the last sentence. it is off by default and stays on your computer.
+
+## anki cards
+
+press **ctrl+alt+a** while the popup shows a word, or up to ten seconds after it closed, to make an anki card of it. the card can have the word, its reading, the definition, the sentence, the frequency and the audio.
+
+1. install the [ankiconnect](https://ankiweb.net/shared/info/2055492159) add-on and keep anki open.
+2. under *settings → anki*, choose a deck and a note type, and check what goes into each field. japanese and chinese have their own settings.
+3. change the keys under *settings → hotkeys*. on linux and macos the hotkey is off until you set one.
+
+the audio comes from the source of *settings → audio*. the system voice can't make files, so cards use kokoro instead. if kokoro is not available, japanese words use the japanesepod101 recording, which sends the word to that site. without either, the card is made without audio and a notification says why.
 
 ## word audio
 

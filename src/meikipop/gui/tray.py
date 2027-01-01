@@ -6,6 +6,7 @@ from PyQt6.QtGui import QIcon, QAction, QActionGroup
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QApplication
 
 from meikipop.config.config import APP_NAME, config, IS_WINDOWS, LANGUAGES
+from meikipop.anki.maker import CardMaker
 from meikipop.gui.settings_dialog import SettingsDialog
 from meikipop.gui.audio import AUDIO_MODES
 from meikipop.gui.hook_picker import HookPicker
@@ -22,6 +23,8 @@ class TrayIcon(QSystemTrayIcon):
     language_hotkey_pressed = pyqtSignal()
     # emitted from the threads of the hook manager: text, is a warning
     hook_message = pyqtSignal(str, bool)
+    # emitted from the input thread when the Anki hotkey is pressed
+    anki_hotkey_pressed = pyqtSignal()
 
     def __init__(self, screen_manager, ocr_processor: OcrProcessor, popup_window, input_loop, lookup, reading,
                  parent=None):
@@ -73,6 +76,14 @@ class TrayIcon(QSystemTrayIcon):
         self._update_language_hotkey_hint()
         self.language_hotkey_pressed.connect(self.cycle_language)
         self.input_loop.on_language_hotkey = self.language_hotkey_pressed.emit
+
+        # Anki
+        self.cards = CardMaker(popup_window.audio, self)
+        self.cards.message.connect(lambda text, is_warning: self.showMessage(
+            APP_NAME, text, QSystemTrayIcon.MessageIcon.Warning if is_warning
+            else QSystemTrayIcon.MessageIcon.Information, 5000 if is_warning else 2000))
+        self.anki_hotkey_pressed.connect(lambda: self.cards.add(*self.popup_window.last_word()))
+        self.input_loop.on_anki_hotkey = self.anki_hotkey_pressed.emit
 
         # Word Audio
         audio_menu = self.menu.addMenu("Word Audio")
@@ -307,6 +318,7 @@ class TrayIcon(QSystemTrayIcon):
         for action in self.language_action_group.actions():
             action.setChecked(action.data() == language)
         self.popup_window.reapply_settings()  # popup font is per language
+        self.popup_window.forget_last_word()
         self.reload_dictionaries()
         self.reading.hook.restart()  # the text encoding of old games depends on the language
 

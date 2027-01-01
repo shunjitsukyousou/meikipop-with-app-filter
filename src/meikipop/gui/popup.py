@@ -1,6 +1,7 @@
 # meikipop/gui/popup.py
 import logging
 import threading
+import time
 from typing import List, Optional
 
 from PyQt6.QtCore import QTimer, QPoint, QSize
@@ -22,6 +23,9 @@ if IS_MACOS:
 
 logger = logging.getLogger(__name__)
 
+# The Anki hotkey still takes the last word this long after the popup closed
+LAST_WORD_S = 10.0
+
 
 class Popup(QWidget):
     def __init__(self, shared_state, input_loop, watcher=None):
@@ -41,6 +45,7 @@ class Popup(QWidget):
         self.audio = WordAudioPlayer(self)
         self._audio_hotkey_was_down = False
         self._audio_hotkey_pending = False
+        self._last_word = None  # (entry, line, when it was last shown)
 
         self.is_visible = False
         self.timer = QTimer(self)
@@ -200,6 +205,9 @@ class Popup(QWidget):
 
         popup_active = bool(latest_data and self.input_loop.is_virtual_hotkey_down() and config.is_enabled)
         if popup_active:
+            entry = top_entry(latest_data)
+            if entry:
+                self._last_word = (entry, latest_hit.line if latest_hit else '', time.monotonic())
             self.show_popup()
             self._copy_lookup_text_to_clipboard()
         else:
@@ -466,6 +474,16 @@ class Popup(QWidget):
             self.raise_()
 
         self.is_visible = True
+
+    def last_word(self):
+        """(entry, the line it is in) of the word that is shown, or was until a moment ago. Else (None, '')."""
+        if self._last_word and time.monotonic() - self._last_word[2] <= LAST_WORD_S:
+            return self._last_word[:2]
+        return None, ''
+
+    def forget_last_word(self):
+        """After a language change, it would go to the deck of the wrong language."""
+        self._last_word = None
 
     def _handle_word_audio(self, entries):
         """Play the hovered word: automatically, or on the audio hotkey's rising edge."""
